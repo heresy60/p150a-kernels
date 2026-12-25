@@ -12,7 +12,11 @@ Design: [docs/architecture.md](docs/architecture.md)
 
 ## Training step
 
-Median time of one training step of Krea 2 on one p150a (110 cores, batch 1, LoRA rank 32, LoKr factor 8), as of 2026-12-25.
+Median time of one training step on one p150a with 110 cores. Settings differ between models, so compare only within a table.
+
+### Krea 2
+
+Batch 1, LoRA rank 32, LoKr factor 8, as of 2026-12-25.
 
 | Case | Stock operations | With the kernels | Speedup |
 |---|---:|---:|---:|
@@ -21,9 +25,11 @@ Median time of one training step of Krea 2 on one p150a (110 cores, batch 1, LoR
 | LoKr 1024x1024 | 7.301 s | 4.608 s | 1.58x |
 | LoKr 512x512 | 2.042 s | 1.276 s | 1.60x |
 
-Times per kernel, other LoKr factors, memory and accuracy: [docs/results.md](docs/results.md)
+Other LoKr factors, memory and accuracy: [docs/models/krea2.md](docs/models/krea2.md)
 
 ## Kernels
+
+Times per kernel: [docs/results.md](docs/results.md)
 
 | No. | Function | What it does | Compared with the stock operations |
 |---|---|---|---|

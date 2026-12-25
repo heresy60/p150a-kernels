@@ -12,7 +12,11 @@ Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 �
 
 ## 학습 1스텝
 
-p150a 1장에서 Krea 2를 학습할 때 한 스텝의 중앙값입니다(110코어, 배치 1, LoRA rank 32, LoKr factor 8, 2026-12-25 기준).
+p150a 1장, 110코어에서 잰 학습 한 스텝의 중앙값입니다. 모델마다 설정이 다르므로 같은 표 안에서만 비교하세요.
+
+### Krea 2
+
+배치 1, LoRA rank 32, LoKr factor 8, 2026-12-25 기준.
 
 | 조건 | 기본 연산 | 커널 적용 | 배속 |
 |---|---:|---:|---:|
@@ -21,9 +25,11 @@ p150a 1장에서 Krea 2를 학습할 때 한 스텝의 중앙값입니다(110코
 | LoKr 1024x1024 | 7.301초 | 4.608초 | 1.58x |
 | LoKr 512x512 | 2.042초 | 1.276초 | 1.60x |
 
-커널별 시간, 다른 LoKr factor, 메모리, 정확도: [docs/results.ko.md](docs/results.ko.md)
+다른 LoKr factor, 메모리, 정확도: [docs/models/krea2.ko.md](docs/models/krea2.ko.md)
 
 ## 커널
+
+커널별 시간: [docs/results.ko.md](docs/results.ko.md)
 
 | 번호 | 함수 | 하는 일 | 기본 연산과 비교 |
 |---|---|---|---|
