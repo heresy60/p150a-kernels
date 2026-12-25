@@ -1,0 +1,183 @@
+"""Rules of autograd/lokr_sizes.py without a card: which plan comes out for given bits, errors and times. python cpu_lokr_sizes.py"""
+import os
+import sys
+import tempfile
+
+TMP = tempfile.mkdtemp()
+os.environ["P150A_LOKR_FILE"] = TMP + "/sizes.json"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
+import torch
+
+from p150a_kernels.autograd import lokr_sizes as L
+from p150a_kernels.config import Unsupported
+
+n, bad = 0, []
+
+
+def check(name, good, note=""):
+    global n
+    n += 1
+    if not good:
+        bad.append(name)
+        print("DIFF", name, note)
+
+
+class Fake(L.Measure):
+    """S 256 (8 tiles), R 128 (4 tiles). Values are a number per output: stock = 1. match = blocks with the bits of the stock version, off = error of the others, fits = largest block that fits."""
+
+    def __init__(self, match=((8,), (4,)), off=1.01, fits=(8, 4), dw=(1.0, 1.0), times=None, stock=True, piece=0, add=(2, 1), dtype=torch.bfloat16):
+        self.s, self.r, self.t, self.p, self.q, self.split, self.first = 256, 128, 64, 8, 8, 1.0, False
+        self.x = torch.zeros(1, dtype=dtype)
+        self.match, self.off, self.fits, self.dw, self.times, self.ok, self.piece, self.adds, self.ran = match, off, fits, dw, times or {}, stock, piece, add, []
+
+    def stock(self, exact=False):
+        return ([torch.tensor([1.0])] * 4 if self.ok else None), self.piece
+
+    def exact(self, part, kb, supply=-1):
+        """fp32 values. kb None is kernel 13."""
+        self.ran.append((part, kb))
+        if kb is None:
+            if supply == 1 and not self.idle:
+                raise RuntimeError("no plan fits in L1")
+            return torch.tensor([1.0 if self.same13 else 1 + 1e-6])
+        if kb > self.fits[part]:
+            raise Unsupported("L1")
+        return torch.tensor([1.0 if kb in self.match[part] else self.off])
+
+    def run(self, v, base=False, piece=0):
+        if base:
+            return [torch.tensor([2.0 if not v.add or self.same21 else 3.0])]
+        y = [torch.tensor([1.0 if kb in m else self.off]) for kb, m in zip((v.kb, v.kb_back), self.match)]
+        return y + [torch.tensor([1.0 if piece or not self.piece else self.split]), torch.tensor([self.dw[v.fused]])]
+
+    same13 = same21 = idle = True
+
+    def errors(self, got):
+        return [float("inf") if v is None else v.item() for v in got]
+
+    def seconds(self, v, part):
+        if part == "add":
+            return self.adds[v.add]
+        if part == 1 and v.fused and v.supply == 1 and "idle" in self.times:
+            return self.times["idle"]
+        return self.times.get(("fused", v.fused), 1) if part == 1 and len(self.match[1]) < 2 else self.times.get((part, (v.kb, v.kb_back)[part]), 1)
+
+
+d = Fake().decide()
+check("one matching block per side", (d.ours, d.kb, d.kb_back, d.add, d.note) == (True, 8, 4, True, ""), d)
+d = Fake(match=((2, 4, 8), (4,)), times={(0, 4): 0.5}).decide()
+check("fastest of several matching blocks", d.kb == 4, d)
+d = Fake(times={("fused", True): 2}).decide()
+check("kernel 13 slower -> separate", not d.fused, d)
+d = Fake(times={("fused", True): 0.5}).decide()
+check("kernel 13 faster -> used", d.fused, d)
+d = Fake(times={("fused", True): 0.5, "idle": 0.4}).decide()
+check("kernel 13 with idle suppliers faster -> used", d.fused and d.supply == 1, d)
+d = Fake(times={("fused", True): 0.5, "idle": 0.6}).decide()
+check("kernel 13 with idle suppliers slower -> all supply", d.fused and d.supply == -1, d)
+d = Fake(times={("fused", True): 2, "idle": 0.6}).decide()
+check("only idle suppliers beat the separate programs", d.fused and d.supply == 1, d)
+f = Fake(times={("fused", True): 0.5, "idle": 0.4})
+f.idle = False
+d = f.decide()
+check("no idle cores -> all supply", d.fused and d.supply == -1, d)
+d = Fake(add=(1, 2)).decide()
+check("kernel 21 slower -> added separately", d.ours and not d.add, d)
+check("kernel 21 only for bf16", not Fake(dtype=torch.float32).decide().add)
+d = Fake(match=((), (4,)), fits=(4, 4)).decide()
+check("no matching block, error within the limit", d.ours and d.kb <= 4 and "y" in d.note and "dX" not in d.note, d)
+d = Fake(match=((), (4,)), off=1.05).decide()
+check("no matching block, error too large -> refused", not d.ours and d.note, d)
+d = Fake(dw=(1.0, 1.5)).decide()
+check("kernel 13 less accurate -> separate", d.ours and not d.fused, d)
+d = Fake(dw=(1.5, 1.5), piece=32).decide()
+check("gradients less accurate -> refused, piece kept", not d.ours and d.piece == 32, d)
+d = Fake(stock=False).decide()
+check("nothing to compare with -> refused", not d.ours, d)
+f = Fake(times={("fused", True): 0.5})
+f.same13 = False
+check("kernel 13 with other fp32 bits -> separate even if faster", not f.decide().fused)
+f = Fake(times={("fused", True): 0.5})
+f.first = True
+check("S < R never uses kernel 13", not f.decide().fused)
+f = Fake(piece=32)
+f.split = 1.2
+check("stock version in pieces: dW1 of all tokens may scatter", f.decide().ours)
+f.split = 1.6
+check("stock version in pieces: dW1 beyond the scatter is refused", not f.decide().ours)
+f = Fake()
+f.same21 = False
+check("kernel 21 with other bits -> added separately", not f.decide().add)
+f = Fake(match=((4,), (4,)), fits=(4, 4))
+d = f.decide()
+check("a forward block that does not fit is skipped", (d.kb, d.kb_back) == (4, 4), d)
+f = Fake(match=((8,), (2,)), fits=(8, 2))
+d = f.decide()
+check("a backward block that does not fit is skipped", (d.kb, d.kb_back) == (8, 2), d)
+f = Fake()
+near = L.Plan(True, 8, 4, True, False, 96)
+d = f.decide(near)
+check("other token count: only the known blocks are run, piece is new", d == near._replace(piece=0) and f.ran == [(0, 8), (1, 4), (1, None)], (d, f.ran))
+d = Fake().decide(near._replace(supply=1))
+check("other token count keeps the supply mode", d.fused and d.supply == 1, d)
+d = Fake(match=((2,), (4,))).decide(near)
+check("other token count with other bits: searched again", d.kb == 2, d)
+
+# the table by hand, refusals, and the file
+w1, x = torch.zeros(8, 8), torch.zeros(1, 4160, 8 * 768, dtype=torch.bfloat16)
+w = lambda s, r: torch.zeros(r, s).t()
+check("Krea 2 factor 8", L.plan(w1, w(768, 768), x) == L.Plan(True, 12, 12, True) and L.plan(w1, w(768, 192), x) == L.Plan(True, 12, 3, True) and L.plan(w1, w(768, 2048), x) == L.Plan(True, 12, 8, False))
+long, short = (torch.zeros(1, t, 8 * 2048, dtype=torch.bfloat16) for t in (4160, 1088))
+check("Krea 2 factor 8 ff.down", L.plan(w1, w(2048, 768), long) == L.Plan(True, 8, 12, False) and L.plan(w1, w(2048, 768), short) == L.Plan(True, 8, 12, True))
+
+
+class Card(torch.Tensor):  # looks like a card tensor
+    device = property(lambda self: type("D", (), {"type": "tt"})())
+
+
+L.core.grid_key = lambda: (11, 10)
+L.registry.backend = lambda: type("B", (), {"version": staticmethod(lambda: "1"), "build_id": staticmethod(lambda: BUILD[0])})
+BUILD, made = ["a"], []
+
+
+class Stand(Fake):
+    def __init__(self, *a, dtype):
+        made.append(a)
+        Fake.__init__(self)
+
+
+L.Measure, L.SHIPPED = Stand, TMP + "/none.json"
+card = lambda t, k=2048: torch.zeros(1, t, k, dtype=torch.bfloat16).as_subclass(Card)
+first = L.plan(w1, w(256, 128), card(64))
+L.plan(w1, w(256, 128), card(64))
+check("a size is checked once", len(made) == 1 and first.kb == 8, made)
+L.plan(w1, w(256, 128).contiguous(), card(64))
+check("stored transposed is another size", len(made) == 2)
+L.plan(w1, w(256, 128), card(64).float())
+check("an fp32 input is another size", len(made) == 3)
+made.pop()
+L.PLANS.clear()
+check("the next process reads the file", L.plan(w1, w(256, 128), card(64)) == first and len(made) == 2, len(made))
+os.environ["P150A_LOKR_SIZES"] = "known"
+try:
+    L.plan(w1, w(256, 128), card(96))
+    check("known: a new size is refused", False)
+except Unsupported:
+    check("known: a new size is refused", len(made) == 2)
+del os.environ["P150A_LOKR_SIZES"]
+check("a similar token count is a starting point, a very different one is not", L._near("11x10|8x8|128x256|rs|96") == first and L._near("11x10|8x8|128x256|rs|128") is None)
+L.PLANS.clear()
+BUILD[0] = "b"
+L.plan(w1, w(256, 128), card(64))
+check("other kernels: checked again", len(made) == 3)
+for name, args in (("width not a multiple of 32", (w1, w(240, 128), card(64, 1920))), ("w1 too large", (torch.zeros(32, 32), w(64, 128), card(64))), ("tokens", (w1, w(256, 128), card(48)))):
+    try:
+        L.plan(*args)
+        check("refuses " + name, False)
+    except Unsupported:
+        check("refuses " + name, len(made) == 3)
+check("stock piece of a refused size", L.stock_piece(w1, torch.zeros(128, 240), False, card(64, 1920)) == 0 and L.stock_piece(w1, torch.zeros(128, 256), False, card(64)) == 0)
+with L.forced(near):
+    check("a forced plan wins", L.plan(w1, w(256, 128), card(64)) is near)
+print("checks", n, "failed", len(bad), bad[:4])
+sys.exit(bool(bad))

@@ -1,0 +1,12 @@
+# Build output
+build/
+*.so
+_build.json
+python/p150a_kernels/kernels/
+python/p150a_kernels/backends/kohakutt/kernels/
+__pycache__/
+*.pyc
+# Run records and experiments (large, and they contain paths of the local machine)
+runs/
+experiments/
+generated/

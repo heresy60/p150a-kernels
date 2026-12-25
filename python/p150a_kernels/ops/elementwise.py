@@ -1,0 +1,88 @@
+"""silu_bwd and kernel 23 (residual, attention gate, SwiGLU, modulation). bf16 only. Steps that the stock version runs as several programs run in one program, and every step still rounds as before."""
+import torch
+
+from ..config import Unsupported
+from ..runtime import launch as core
+
+SILU_BWD, SWIGLU, SWIGLU_BWD, GATE, GATE_BWD, GATED_ADD, MODULATE = range(7)
+# Way per formula. 0 calls the device functions of the stock operations in turn. 1 computes the same values in one SFPU function (not available for gated_add). Both are bit-identical to the stock version on the card; the faster one is listed (tests/card/card_elementwise.py)
+WAY = {SILU_BWD: 1, SWIGLU: 0, SWIGLU_BWD: 1, GATE: 0, GATE_BWD: 0, GATED_ADD: 0, MODULATE: 1}
+ROW_ADD_TILES = 512  # Size from which Kohaku-TT runs [.., T, C] + [1, C] in its own kernel (kMinTiles of ktt_binary). Below it the stock version adds on the FPU and the last digit differs
+
+
+def _run(pattern, tensors, need, way, block, vectors=()):
+    """tensors all have the same shape; vectors are (1, .., 1, C) and used for every row."""
+    a = tensors[0]
+    if any(t.dtype != torch.bfloat16 or core.storage_format(t).startswith("bfp") for t in (*tensors, *vectors)):
+        raise Unsupported("bf16 only")
+    if a.dim() < 2 or not a.numel() or any(t.shape != a.shape for t in tensors):
+        raise Unsupported("only tensors of the same shape with at least 2 dimensions")
+    if any(v.shape[-1:] != a.shape[-1:] or v.numel() != a.shape[-1] for v in vectors):
+        raise Unsupported("a vector may only have its last dimension")
+    width = core.tiles(a.shape[-1])
+    tiles, n = core.rows(a.shape) * width, need.bit_count()
+    spec = [pattern, tiles, block, WAY[pattern] if way is None else way, need, width if vectors else 0]
+    return core.launch("elementwise", [core.plain(t) for t in (*tensors, *vectors)], spec, [a.dim(), *a.shape] * n, [core.SCALAR[torch.bfloat16]] * n)
+
+
+def _pair(pattern, tensors, need, way, block):
+    """Formulas with two outputs. A side that is not needed is not computed and returned as None."""
+    mask = need[0] | need[1] << 1
+    if not mask:
+        return None, None
+    out = iter(_run(pattern, tensors, mask, way, block))
+    return tuple(next(out) if n else None for n in need)
+
+
+def silu_bwd(g, x, *, way=None, block=0):
+    """Derivative of torch.nn.functional.silu(x): g * silu'(x)."""
+    return _run(SILU_BWD, [g, x], 1, way, block)[0]
+
+
+def swiglu(u, v, *, way=None, block=0):
+    """silu(u) * v"""
+    return _run(SWIGLU, [u, v], 1, way, block)[0]
+
+
+def swiglu_bwd(g, u, v, need=(True, True), *, way=None, block=0):
+    """Derivatives (du, dv) of silu(u) * v."""
+    return _pair(SWIGLU_BWD, [g, u, v], need, way, block)
+
+
+def gate(y, z, *, way=None, block=0):
+    """23b: y * sigmoid(z)"""
+    return _run(GATE, [y, z], 1, way, block)[0]
+
+
+def gate_bwd(g, y, z, need=(True, True), *, way=None, block=0):
+    """Derivatives (dy, dz) of y * sigmoid(z)."""
+    return _pair(GATE_BWD, [g, y, z], need, way, block)
+
+
+def gated_add(h, g, z, *, way=None, block=0):
+    """23a: h + g * z. g is (1, .., 1, C)."""
+    return _run(GATED_ADD, [h, z], 1, way, block, [g])[0]
+
+
+def modulate(n, a, b, *, way=None, block=0):
+    """23d: a * n + b. a and b are (1, .., 1, C). The caller has already added the 1 of (1 + scale) and passes it as a."""
+    if n.dim() < 2 or n.shape[-2] % 32:
+        raise Unsupported("rows are not a multiple of 32")  # adding b makes the unused rows of a tile non-zero
+    if core.rows(n.shape) * core.tiles(n.shape[-1]) < ROW_ADD_TILES:
+        raise Unsupported("for small tensors the stock version uses a different addition")
+    return _run(MODULATE, [n], 1, way, block, [a, b])[0]
+
+
+def scale_bwd(d, z, a, shift=False, *, step=0):
+    """23e: derivatives of h + a * z and a * z + b for a gradient d: (d * a, sum over the rows of d * z[, sum over the rows of d]). a is (1, .., 1, C) and the sums have its shape."""
+    if any(t.dtype != torch.bfloat16 or core.storage_format(t).startswith("bfp") for t in (d, z, a)):
+        raise Unsupported("bf16 only")
+    if d.dim() < 2 or not d.numel() or d.shape != z.shape or a.shape[-1:] != d.shape[-1:] or a.numel() != d.shape[-1]:
+        raise Unsupported("d and z of one shape and a vector with only its last dimension")
+    if d.shape[-2] % 32 or any(v != 1 for v in d.shape[:-2]):
+        raise Unsupported("one matrix whose rows are a multiple of 32")
+    rows, columns = core.rows(d.shape), core.tiles(d.shape[-1])
+    if rows * columns < ROW_ADD_TILES:
+        raise Unsupported("for small tensors the stock version uses a different product")
+    n = 1 + shift
+    return core.launch("scale_bwd", [core.plain(t) for t in (d, z, a)], [rows, columns, int(shift), step], [d.dim(), *d.shape] + [a.dim(), *a.shape] * n, [core.SCALAR[torch.bfloat16]] * (1 + n))

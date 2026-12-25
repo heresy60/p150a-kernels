@@ -1,0 +1,124 @@
+# p150a-kernels
+
+[English](README.md) | 한국어
+
+Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 커널 모음입니다. Kohaku-TT(PyTorch 백엔드) 위에서 돌고, 트랜스포머 학습에서 반복되는 계산을 카드 프로그램 하나로 묶어 형식 변환과 메모리 왕복을 줄입니다.
+
+- **정밀도를 낮추지 않습니다.** 대부분의 커널은 기본 연산과 결과가 비트까지 같습니다. 같지 않은 것은 아래 표에 적었습니다.
+- **기본은 꺼져 있습니다.** 부르는 곳에서만 쓰입니다.
+- 새 C++ 호스트 코드와 카드 커널로 되어 있고, 모델 코드는 들어 있지 않습니다.
+
+구조: [docs/architecture.ko.md](docs/architecture.ko.md)
+
+## 학습 1스텝
+
+p150a 1장에서 Krea 2를 학습할 때 한 스텝의 중앙값입니다(110코어, 배치 1, LoRA rank 32, LoKr factor 8, 2026-12-25 기준).
+
+| 조건 | 기본 연산 | 커널 적용 | 배속 |
+|---|---:|---:|---:|
+| LoRA 1024x1024 | 4.893초 | 3.680초 | 1.33x |
+| LoRA 512x512 | 1.323초 | 0.990초 | 1.34x |
+| LoKr 1024x1024 | 7.301초 | 4.608초 | 1.58x |
+| LoKr 512x512 | 2.042초 | 1.276초 | 1.60x |
+
+커널별 시간, 다른 LoKr factor, 메모리, 정확도: [docs/results.ko.md](docs/results.ko.md)
+
+## 커널
+
+| 번호 | 함수 | 하는 일 | 기본 연산과 비교 |
+|---|---|---|---|
+| 16 | `tile_map_gemm(xs, w)` | 입력 이어붙이기, head 합치기, 타일 순열을 복사 없이 행렬곱 안에서. 입력, 가중치, 출력의 형식을 따로 고를 수 있음 | 비트 같음 |
+| 1 | `sum_gemm([(x, w), ...])` | 여러 행렬곱의 합을 한 프로그램에서(본체 + LoRA) | 비트 같음 |
+| 19 | `multi_gemm(x, [w, ...])` | 입력이 같은 행렬곱 여러 개를 한 번에 | K 블록이 같은 묶음만 비트 같음 |
+| 3 | `autograd.lokr.LoKrTile` | LoKr의 순전파와 역전파. 쌓기, 풀기, 형식 변환이 없음 | 출력과 dX는 비트 같음, dW1과 dW2는 끝자리 차이 |
+| 13 | 3번 + `mcast=True` | dX와 dW2를 한 프로그램에서. 중간값을 DRAM에 쓰지 않음 | 3번과 dX가 비트 같음 |
+| 21 | 3번 + `base=` | LoKr 출력에 본체 출력까지 더하기 | 비트 같음 |
+| 5 | `lora.lora_up_bwd(g, h, b)` | LoRA 상향 투영의 dH와 dB를 한 번에 | 끝자리 차이 |
+| 29 | `autograd.lora.Down` | LoRA 하향 투영과 그 미분을 bf16 입력에서 바로(fp32 사본 없음) | 비트 같음 |
+| silu | `ops.elementwise.silu_bwd(g, x)` | SiLU 역전파를 한 프로그램에서 | 비트 같음 |
+| 23a | `gated_add(h, g, z)` | `h + g * z` | 비트 같음 |
+| 23b | `gate(y, z)`, `gate_bwd` | `y * sigmoid(z)`와 그 미분 | 비트 같음 |
+| 23c | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v`와 그 미분 둘 | 비트 같음 |
+| 23d | `modulate(n, a, b)` | `a * n + b` | 비트 같음 |
+| 23e | `scale_bwd(d, z, a, shift)`, 또는 23a와 23d에 `bwd=True` | 23a와 23d의 역전파를 한 프로그램에서: `d * a`, `d * z`의 토큰 합, `d`의 토큰 합 | 비트 같음 |
+| 24 | `autograd.kept` | 순전파 출력을 남겨 체크포인트 재계산에서 행렬곱을 건너뜀. 메모리를 더 씀 | 비트 같음 |
+
+LoKr 커널 3, 13, 21번은 처음 보는 크기를 스스로 확인합니다. 어떤 크기(w1, w2, 토큰 수)를 처음 만나면 임의 값으로 기본 연산과 한 번 비교하고(1~10초), 결과를 `~/.cache/p150a_kernels/`에 저장합니다. y와 dX는 bf16으로 반올림하기 전 값까지 비트가 같아야 하고, dW1과 dW2의 fp64 대비 오차는 기본 연산보다 크면 안 됩니다. 기본 연산의 블록이 L1에 들어가지 않으면 비트 대신 오차로 판정합니다. 13번과 21번은 더 빠른 크기에서만 씁니다. 폭 3072, 3840, 4096, 4608, 6144인 모델의 factor 4, 8, 16 크기는 `configs/lokr/`에 이미 들어 있습니다. w1의 한 변이 16을 넘거나 w2의 한 변이 32의 배수가 아니거나 확인을 통과하지 못하면 `Unsupported`로 거절하니, 호출한 쪽이 기본 연산으로 돌려야 합니다. `P150A_LOKR_SIZES=known`은 이 확인을 끕니다.
+
+빌드가 필요 없는 타일 커널도 세 개 있습니다: `retile`(모양과 형식만 바꾸기), `addcast`(bf16 + fp32를 한 번에), `rotate`(로터리 위치 임베딩).
+
+새 카드 코드 없이 기존 연산을 다르게 불러 빨라지는 것도 있습니다.
+
+| 함수 | 하는 일 | 기본 연산과 비교 |
+|---|---|---|
+| `ops.rms_norm(x, w, eps)` | RMSNorm에 bf16을 바로 넣기(fp32로 옮기는 단계를 없앰) | 출력은 비트 같음, dX는 끝자리 차이 |
+| `ops.permute(x, order)` | 마지막 축의 순열을 순열 행렬과의 곱으로 | 비트 같음(1e-36보다 작은 값 제외) |
+| `autograd.lora.SumUpDown` | LoRA 층 하나. 본체 dX와 어댑터 dX를 한 번에 | 비트 같음 |
+| `autograd.lokr.LoKrLinear` | LoKr 층 하나. 위와 같음 | 백만 개에 하나꼴로 끝자리 차이 |
+| `lora_down(x, a, wide=True)` | 폭이 좁은 곱의 행을 모든 코어에 나누기 | 비트 같음 |
+| `LoKrTile`의 `drop_z=True` | 체크포인트의 첫 순전파에서 버려질 중간값을 쓰지 않기 | 비트 같음 |
+| `autograd.cut.DropHead` | 앞쪽 토큰을 떼는 자르기의 역전파 | 비트 같음 |
+
+끝자리 차이가 있는 커널은 fp64 정답과 비교한 오차가 기본 연산과 같습니다. 합치는 순서만 다릅니다.
+
+## 필요한 것
+- p150a 1장, Linux, x86-64
+- `kohakutt` 0.1.0(TT-Metal v0.81.1), PyTorch 2.15
+- `g++`(C++20)
+
+다른 버전은 확인하지 않았습니다. bfp8 가중치를 풀지 않고 읽는 기능은 검증한 `kohakutt` 빌드에서만 켜지고, 아니면 입력을 거부합니다.
+
+## 빌드와 시험
+```bash
+export P150A_PYTHON=/path/to/venv/bin/python   # kohakutt가 설치된 파이썬
+tools/fetch_headers.sh                         # 처음 한 번. TT-Metal 헤더를 받음
+tools/build.sh
+tests/run.sh cpu                               # 카드 없이, 몇 초
+tests/run.sh card                              # 카드, 몇 분
+```
+설치 과정은 따로 없습니다. `PYTHONPATH=<저장소>/python`을 주고 불러옵니다.
+```bash
+export PYTHONPATH=$PWD/python
+$P150A_PYTHON -m p150a_kernels doctor                 # 환경, 코어 격자, 라이브러리
+$P150A_PYTHON -m p150a_kernels selftest --mode strict
+$P150A_PYTHON -m p150a_kernels bench --compare reference,strict --repeats 3
+```
+
+## 쓰는 법
+```python
+import p150a_kernels as pk
+
+y = pk.sum_gemm([(x, w), (h, b)])                 # x @ w + h @ b
+h = pk.tile_map_gemm(x, a.t(), out_dtype=a.dtype) # bf16 x에서 바로 fp32 결과
+```
+모델에 붙이는 방법은 예제를 보세요.
+- [examples/lora_linear.py](examples/lora_linear.py): LoRA 선형층. 기본 연산과 비트와 시간을 비교
+- [examples/lokr_linear.py](examples/lokr_linear.py): LoKr 어댑터 항. CPU fp64와 비교
+
+16, 1, 19번에는 `mode`가 있습니다.
+
+| `mode` | 동작 |
+|---|---|
+| `reference` | 기본 연산으로 계산 |
+| `strict` | 전용 커널만. 못 하면 예외 |
+| `auto` | 모양마다 처음 한 번 기본 연산과 비트를 비교해 같을 때만 전용 커널 |
+
+못 하는 입력은 카드에 넣기 전에 `Unsupported`로 거부합니다. 이때는 기본 연산을 쓰면 됩니다.
+
+## 권장 설정: `KTT_NORM_DYNAMIC=0`
+`kohakutt` 0.1.0의 `F.rms_norm`은 드물게 타일 한 줄(32행)이 틀린 값을 오류 없이 돌려줍니다. PyTorch와 `kohakutt`만으로 재현되므로 이 패키지를 쓰지 않아도 생길 수 있습니다. `ops.rms_norm`이 쓰는 bf16 입력에서 fp32보다 자주 나옵니다. `KTT_NORM_DYNAMIC=0`을 주면 우리 시험에서는 나오지 않았습니다.
+
+| 입력 | 기본값 | `KTT_NORM_DYNAMIC=0` |
+|---|---:|---:|
+| bf16 | 7,025번 중 90번 틀림 | 74,380번 중 0번 |
+| fp32 | 8,500번 중 3번 틀림 | 8,505번 중 0번 |
+
+학습 한 번을 이 설정이 있을 때와 없을 때로 비교하면 손실과 가중치가 비트까지 같고 속도도 같았습니다. 원인은 모릅니다. `kohakutt`를 불러오기 전에 환경 변수로 주고, 학습 중에는 손실이 `inf`가 되는지 확인하세요.
+
+## 한계
+- p150a에서만 확인했습니다. 격자와 남은 L1은 장치에서 읽지만, 원소별 커널은 이 카드의 반올림에 맞춘 것이라 다른 카드에서는 시험부터 돌려야 합니다.
+- 기본 배치는 110코어(11 x 10)입니다. 120코어용 배치 기록도 있지만 필요한 런타임은 들어 있지 않습니다.
+- 카드는 한 번에 한 프로그램만 쓰세요. 도는 중에 `SIGKILL`로 끊으면 카드를 리셋해야 할 수 있습니다.
+
+## 라이선스
+Apache License 2.0. 일부는 Kohaku-TT의 행렬곱 커널을 가져와 고쳤습니다. [NOTICE](NOTICE)를 보세요. Tenstorrent나 Kohaku-TT의 공식 프로젝트가 아닙니다.

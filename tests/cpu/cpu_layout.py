@@ -1,0 +1,60 @@
+"""Tests that protect the structure without a card: short names and real paths are the same module, code that touches kohakutt stays in one folder,
+references use no kernel code, built device kernels equal their sources, tuning files match their grid."""
+import ast
+import glob
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
+PKG = ROOT + "/python/p150a_kernels"
+sys.path.insert(0, ROOT + "/python")
+bad = 0
+
+
+def check(name, ok, why=""):
+    global bad
+    bad += not ok
+    print("PASS" if ok else "FAIL", name, "" if ok else why)
+
+
+def imports(path):
+    """List of (relative level, module) that a file imports. Imports inside functions count too."""
+    out = []
+    for n in ast.walk(ast.parse(open(path, encoding="utf-8").read())):
+        if isinstance(n, ast.Import):
+            out += [(0, a.name) for a in n.names]
+        elif isinstance(n, ast.ImportFrom):
+            out.append((n.level, n.module or ""))
+    return out
+
+
+ORDER = """import importlib, sys; sys.path.insert(0, sys.argv[1]); import p150a_kernels as pk
+full = lambda n: importlib.import_module("p150a_kernels." + pk.SHORT[n])
+for n in pk.SHORT:
+    a, b = (getattr(pk, n), full(n)) if sys.argv[2] == "short" else (full(n), getattr(pk, n))[::-1]
+    assert a is b, n
+assert "kohakutt" not in sys.modules; print(len(pk.SHORT))"""
+runs = {first: subprocess.Popen([sys.executable, "-B", "-c", ORDER, ROOT + "/python", first], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for first in ("short", "full")}
+for first, p in runs.items():
+    out, err = p.communicate()
+    check(f"short names and real paths are the same module ({'short names' if first == 'short' else 'real paths'} first)", p.returncode == 0 and out.strip() == "9", err[-300:])
+files = [f for f in glob.glob(PKG + "/**/*.py", recursive=True)]
+leak = [f[len(PKG) + 1:] for f in files if "/backends/kohakutt/" not in f and any(l == 0 and m.split(".")[0] == "kohakutt" for l, m in imports(f))]
+check("only backends/kohakutt has Python that calls kohakutt", not leak, leak)
+leak = [(os.path.basename(f), m) for f in glob.glob(PKG + "/reference/*.py") for l, m in imports(f) if l > 1 or l == 0 and m.split(".")[0] != "torch"]
+check("reference uses only torch", not leak, leak)
+source = {os.path.basename(f): hashlib.sha256(open(f, "rb").read()).hexdigest() for f in glob.glob(ROOT + "/cpp/ops/*/kernels/*") + glob.glob(ROOT + "/cpp/primitives/*")}
+built = PKG + "/backends/kohakutt"
+if os.path.exists(built + "/_build.json"):
+    record = json.load(open(built + "/_build.json"))
+    check("built device kernels equal their sources", record["kernels"] == source and all(hashlib.sha256(open(f"{built}/kernels/{f}", "rb").read()).hexdigest() == h for f, h in source.items()), "run tools/build.sh again")
+else:
+    check("build record", False, "run tools/build.sh first")
+from p150a_kernels.runtime import tune  # noqa: E402
+
+wrong = [f for f in glob.glob(tune.DIR + "/*.json") if any(not k.startswith(os.path.basename(f)[:-5] + "|") for k in json.load(open(f)))]
+check("tuning file names and keys have the same grid", not wrong and len(tune.TABLE) >= 48, wrong)
+sys.exit(bad > 0)

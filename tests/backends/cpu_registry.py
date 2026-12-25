@@ -1,0 +1,136 @@
+"""Failure tests without a card. Each case runs in a new process (the backend is fixed once per process).
+
+Does the reference work without kohakutt; are a wrong backend or missing files clear errors (no silent fallback to the stock version or the CPU);
+is only the chosen backend loaded; does a different grid, format or numeric setting avoid reusing an earlier plan."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
+HEAD = """
+import os, sys, importlib.abc
+sys.path.insert(0, sys.argv[1])
+class Block(importlib.abc.MetaPathFinder):  # acts like an environment without kohakutt; any import of it shows at once
+    def find_spec(self, name, path, target=None):
+        if name.split(".")[0] == "kohakutt": raise ImportError("test: no kohakutt")
+def error(f):
+    try: f()
+    except Exception as e: return e
+    raise SystemExit("no error was raised")
+"""
+FAKE = """
+import torch, p150a_kernels as pk
+from p150a_kernels.backends import registry
+class Library:
+    seen = []
+    def explain(self, op, spec, gx, gy, budget): Library.seen.append((op, tuple(spec), gx, gy)); return "plan"
+    def launch(self, *a): return ["out"]
+class Fake:
+    size = (11, 10)
+    library = staticmethod(lambda: Library()); grid = classmethod(lambda c: c.size); synchronize = staticmethod(lambda: None)
+registry._active = ("kohakutt", Fake)
+"""
+CASES = {
+    "a refused call keeps no tensor alive": FAKE + """
+import gc, weakref
+class Tight(Library):
+    def explain(self, *a): raise RuntimeError("no plan fits in L1")
+Fake.library = staticmethod(lambda: Tight()); from p150a_kernels import core
+def call():
+    big = torch.zeros(4); seen.append(weakref.ref(big))
+    try: core.launch("gemm", [big], [1], [], [])
+    except pk.Unsupported as e: assert "L1" in str(e)
+seen = []
+for _ in range(3): call()
+gc.collect(); assert all(r() is None for r in seen), 'the refused tensors are still alive'""",
+    "reference works without kohakutt": """
+sys.meta_path.insert(0, Block()); import torch, p150a_kernels as pk
+from p150a_kernels import lora, retile, addcast, rotate, tune
+x, w = torch.randn(2, 64, 96), torch.randn(96, 32); k = dict(mode="reference")
+assert torch.equal(pk.tile_map_gemm(x, w, **k), x @ w) and torch.equal(pk.multi_gemm(x, [w, w], **k)[1], x @ w)
+assert torch.equal(pk.sum_gemm([(x, w), (x, w)], **k), x @ w + x @ w) and lora.lora_up_bwd(torch.randn(64, 32), torch.randn(64, 8), torch.randn(8, 32), **k)[1].shape == (8, 32)
+y = torch.randn(1, 64, 256).bfloat16(); assert torch.equal(retile.unstack(retile.stack(y, 8, torch.float32), 8, y.shape, y.dtype), y) and addcast.add(y, y.float()).dtype == y.dtype
+assert len(tune.TABLE) >= 48 and "kohakutt" not in sys.modules""",
+    "asking for the card without kohakutt": """
+sys.meta_path.insert(0, Block()); import p150a_kernels as pk; from p150a_kernels import core
+e = error(core.ops); assert isinstance(e, ImportError) and not isinstance(e, pk.Unsupported), repr(e)""",
+    "choosing tt_crank": """
+os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import p150a_kernels as pk; from p150a_kernels import core, retile
+for f in (core.ops, core.grid_key, pk.stats, retile._op, lambda: core.launch("gemm", [], [1], [], [])):
+    e = error(f); assert type(e).__name__ == "BackendError" and "tt_crank" in str(e) and not isinstance(e, pk.Unsupported), repr(e)
+assert "kohakutt" not in sys.modules""",
+    "unknown backend name": """
+os.environ["P150A_KERNELS_BACKEND"] = "kohaku"; import p150a_kernels as pk; from p150a_kernels import core
+e = error(core.ops); assert type(e).__name__ == "BackendError" and "kohaku" in str(e) and "kohakutt" in str(e), repr(e)""",
+    "switching the backend after the start": """
+import p150a_kernels as pk; from p150a_kernels.backends import registry
+a = registry.backend(); assert registry.backend() is a and registry.name() == "kohakutt"
+os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; e = error(registry.backend); assert type(e).__name__ == "BackendError" and "already started with kohakutt" in str(e), repr(e)
+del os.environ["P150A_KERNELS_BACKEND"]; assert registry.backend() is a""",
+    "only the chosen one of two mock backends is loaded": """
+import types; from p150a_kernels.backends import registry
+os.makedirs(sys.argv[2] + "/m", exist_ok=True); sys.path.insert(0, sys.argv[2] + "/m")
+for n in ("mock_a", "mock_b"): open(f"{sys.argv[2]}/m/{n}.py", "w").write("NAME = __name__\\n")
+registry.KNOWN = {"a": "mock_a", "b": "mock_b"}; os.environ["P150A_KERNELS_BACKEND"] = "b"
+assert registry.backend().NAME == "mock_b" and "mock_a" not in sys.modules and "p150a_kernels.backends.kohakutt" not in sys.modules
+assert type(error(lambda: registry.require("kohakutt"))).__name__ == "BackendError" """,
+    "a different grid, format or numeric setting makes a new plan": FAKE + """
+from p150a_kernels import core, tune, auto, ops
+bf, f32 = torch.bfloat16, torch.float32
+for size in ((11, 10), (12, 10), (11, 10)): Fake.size = size; core.launch("gemm", [], [1, 2], [], [])
+core.launch("gemm", [], [1, 3], [], []); core.launch("mix", [], [1, 2], [], []); assert len(Library.seen) == 4, Library.seen
+spec = lambda xb, wb, fid="HiFi2", dt=bf: tuple(ops._spec(130, [ops._seg(192, [192], xb, wb, kb=4)], [192], dt, fidelity=fid)); base = tune.key(spec(2048, 1088))
+assert len({base, tune.key(spec(4096, 1088)), tune.key(spec(2048, 2048)), tune.key(spec(2048, 1088, "HiFi4")), tune.key(spec(2048, 1088, dt=f32))}) == 5
+hit = [k for k in tune.TABLE if k.startswith("11x10|")][0]; s = [int(v) for v in hit.split("|")[1].split(",")]; s[12] = -1
+plans = []
+for size in ((11, 10), (12, 10)): Fake.size = size; plans.append(list(tune.apply(s))[4:10])
+assert plans[0] == tune.TABLE[hit]["plan"] and plans[1] == tune.TABLE["12x10|" + hit.split("|")[1]]["plan"]
+Fake.size = (9, 9); assert list(tune.apply(s)) == s  # a grid without tuning records gets the automatic plan
+asked = []; one = torch.ones(1)
+for size, shape in (((11, 10), (64, 1088)), ((12, 10), (64, 1088)), ((11, 10), (64, 2048)), ((11, 10), (64, 1088))):
+    Fake.size = size; auto.pick("t", shape, lambda: asked.append(size) or one, lambda kb: one)
+assert len(asked) == 3, asked""",
+    "a library error is not hidden as Unsupported": FAKE + """
+from p150a_kernels import core
+def broken(): raise RuntimeError("test: broken library")
+Fake.library = staticmethod(broken); e = error(lambda: core.launch("gemm", [], [1], [], [])); assert "broken library" in str(e) and not isinstance(e, pk.Unsupported), repr(e)
+class Small(Library):
+    def explain(self, *a): raise ValueError("does not fit in L1")
+Fake.library = staticmethod(lambda: Small()); assert isinstance(error(lambda: core.launch("gemm", [], [1], [], [])), pk.Unsupported)""",
+}
+COPIES = {  # file to leave out -> expected message
+    "extension library missing": ("backends/kohakutt/_p150a.so", "from p150a_kernels import core; e = error(core.ops)", "_p150a.so"),
+    "build record missing": ("backends/kohakutt/_build.json", "from p150a_kernels import core; e = error(core.ops)", "_build.json"),
+    "one device kernel missing": ("backends/kohakutt/kernels/kron.hpp", "from p150a_kernels import core; e = error(core.ops)", "kron.hpp"),
+    "tuning files missing": ("configs/hardware/blackhole", "e = error(lambda: __import__('p150a_kernels'))", "tuning files are missing"),
+}
+
+
+def main():
+    tmp, jobs = tempfile.mkdtemp(prefix="p150a_registry_"), {}
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "P150A_KERNELS_BACKEND")}
+    try:
+        for i, (name, code) in enumerate(CASES.items()):
+            jobs[name] = (HEAD + code, ROOT + "/python", f"{tmp}/{i}")
+        for i, (name, (lost, code, word)) in enumerate(COPIES.items()):
+            to = f"{tmp}/copy{i}"
+            shutil.copytree(ROOT + "/python", to, ignore=shutil.ignore_patterns("__pycache__"))
+            target = f"{to}/p150a_kernels/{lost}"
+            shutil.rmtree(target) if os.path.isdir(target) else os.remove(target)
+            jobs[name] = (HEAD + "sys.meta_path.insert(0, Block()); " + code + f"\nassert type(e) is RuntimeError and {word!r} in str(e), repr(e)", to, tmp)
+        run = {n: subprocess.Popen([sys.executable, "-B", "-c", *a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env) for n, a in jobs.items()}
+        bad = []
+        for n, p in run.items():
+            out = p.communicate()[0]
+            print("PASS" if p.returncode == 0 else "FAIL", n, "" if p.returncode == 0 else out[-500:])
+            bad += [n] if p.returncode else []
+        print("checks", len(run), "failed", len(bad))
+        return bool(bad)
+    finally:
+        shutil.rmtree(tmp)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

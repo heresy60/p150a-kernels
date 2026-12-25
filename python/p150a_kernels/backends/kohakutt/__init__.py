@@ -1,0 +1,73 @@
+"""All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
+
+What the shared code uses from a backend: library, device, grid, synchronize, storage_format, version, build_id, LIBRARY and the tile kernels addcast, retile, rotate."""
+import hashlib
+import json
+import os
+
+import torch
+
+from .tiles import addcast, retile, rotate  # noqa: F401
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIBRARY, BUILD, KERNELS = (os.path.join(HERE, f) for f in ("_p150a.so", "_build.json", "kernels"))  # all three are made by tools/build.sh
+_loaded = False
+
+
+def library():
+    """torch.ops.p150a. On the first call, checks that all built files are there and loads them."""
+    global _loaded
+    if not _loaded:
+        missing = [p for p in (LIBRARY, BUILD) if not os.path.exists(p)]
+        missing = missing or [p for p in (os.path.join(KERNELS, f) for f in build()["kernels"]) if not os.path.exists(p)]
+        if missing:
+            raise RuntimeError(f"built files are missing: {', '.join(missing)}. Build them with tools/build.sh")
+        import kohakutt.extension
+
+        kohakutt.extension.load(LIBRARY)
+        _loaded = True
+    return torch.ops.p150a
+
+
+def build():
+    """The record left by tools/build.sh: sha256 of the library and the device kernels, source commit."""
+    with open(BUILD) as f:
+        return json.load(f)
+
+
+def build_id():
+    """Short name of what was built. Stored results that depend on the kernels are only reused with the same one."""
+    made = build()
+    return hashlib.sha256(json.dumps([made["library"], made["kernels"]], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def device():
+    import kohakutt
+
+    return kohakutt.device(0)
+
+
+def grid():
+    """Usable (columns, rows) of the open device."""
+    import kohakutt.kernels as kk
+
+    return tuple(kk.grid())
+
+
+def synchronize():
+    import kohakutt
+
+    kohakutt.synchronize()
+
+
+def storage_format(t):
+    """The format stored on the card. A bfp8 weight shows up as bf16 in its torch dtype."""
+    from kohakutt.block_float import storage_format as fmt
+
+    return fmt(t)
+
+
+def version():
+    import kohakutt
+
+    return getattr(kohakutt, "__version__", "not checked")

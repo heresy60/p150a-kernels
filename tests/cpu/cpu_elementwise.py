@@ -1,0 +1,120 @@
+"""Formulas and gradient hookup of silu_bwd and kernel 23 (without a card). python cpu_elementwise.py"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
+import torch
+from torch.nn import functional as F
+
+from p150a_kernels.autograd import elementwise as ae
+from p150a_kernels.ops import elementwise as ops
+from p150a_kernels.reference import elementwise as ref
+
+g = torch.Generator().manual_seed(23)
+bad, n = [], 0
+
+
+def check(name, good, note=""):
+    global n
+    n += 1
+    if not good:
+        bad.append(name)
+        print("DIFF", name, note)
+
+
+r = lambda *s: torch.randn(*s, generator=g, dtype=torch.float64)
+u, v, G = r(4, 64, 96) * 4, r(4, 64, 96), r(4, 64, 96)
+a, b = u.clone().requires_grad_(), v.clone().requires_grad_()
+y = F.silu(a) * b
+y.backward(G)
+du, dv = ref.swiglu_bwd(G, u, v)
+check("reference formula du", torch.allclose(du, a.grad, rtol=1e-12, atol=1e-14), (du - a.grad).abs().max())
+check("reference formula dv", torch.equal(dv, b.grad))
+check("reference formula forward", torch.equal(ref.swiglu(u, v), y.detach()))
+eps = 1e-6
+check("silu derivative by finite differences", torch.allclose(ref.silu_bwd(torch.ones_like(u), u), (F.silu(u + eps) - F.silu(u - eps)) / (2 * eps), atol=1e-8))
+
+saved = ops._run
+calls = []
+
+
+def stand_in(pattern, tensors, need, way, block, vectors=()):  # reference formulas instead of the card. Only the call signature is the same
+    calls.append((pattern, need))
+    out = [ref.silu_bwd, ref.swiglu, ref.swiglu_bwd, ref.gate, ref.gate_bwd, ref.gated_add, ref.modulate][pattern](*tensors, *vectors)
+    out = out if isinstance(out, tuple) else (out,)
+    return [o for i, o in enumerate(out) if need >> i & 1]
+
+
+ops._run = stand_in
+saved_bwd, bwd_calls = ops.scale_bwd, []
+ops.scale_bwd = lambda d, z, a, shift=False: bwd_calls.append(shift) or ref.scale_bwd(d, z, a, shift)
+try:
+    for name, f in (("SwiGLU", lambda p, q: ae.SwiGLU.apply(p, q)), ("backward only", lambda p, q: ae.SwiGLU.apply(p, q, False)), ("forward only", ae.SwiGLUForward.apply), ("silu only", lambda p, q: ae.SiLU.apply(p) * q)):
+        for need in ((True, True), (True, False), (False, True)):
+            p, q = u.clone().requires_grad_(need[0]), v.clone().requires_grad_(need[1])
+            calls.clear()
+            z = f(p, q)
+            z.backward(G)
+            check(f"{name} {need} output", torch.equal(z.detach(), y.detach()))
+            check(f"{name} {need} du", torch.allclose(p.grad, a.grad, rtol=1e-12, atol=1e-14) if need[0] else p.grad is None)
+            check(f"{name} {need} dv", torch.allclose(q.grad, b.grad, rtol=1e-12, atol=1e-14) if need[1] else q.grad is None)
+            if name == "SwiGLU":
+                check(f"{name} {need} only the needed gradients", calls[-1] == (ops.SWIGLU_BWD, need[0] | need[1] << 1), calls)
+    kept = []
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: kept.append(t) or t, lambda t: t):
+        ae.SwiGLU.apply(u.clone().requires_grad_(), v.clone().requires_grad_())
+        ours, kept[:] = len(kept), []
+        F.silu(u.clone().requires_grad_()) * v.clone().requires_grad_()
+    check("number of saved tensors", ours == 2 and len(kept) == 3, (ours, len(kept)))
+
+    # 23a, 23b, 23d: bit-identical to the autograd of the stock formula? (only dz of gate is compared by difference, because the stock version calls sigmoid_backward directly)
+    h, y3, z, norm, G3 = (r(1, 512, 1024) for _ in range(5))  # 23d from 512 tiles on
+    vec = [r(1, 1, 1024) for _ in range(3)]
+    for name, ours, plain, args in (("23a", ae.GatedAdd.apply, lambda h, g, z: h + g * z, (h, vec[0], z)),
+                                    ("23b", ae.Gate.apply, lambda y, z: y * torch.sigmoid(z), (y3, z)),
+                                    ("23d", ae.Modulate.apply, lambda a, n, b: a * n + b, (vec[1], norm, vec[2])),
+                                    ("23a+e", lambda *t: ae.GatedAdd.apply(*t, True), lambda h, g, z: h + g * z, (h, vec[0], z)),
+                                    ("23d+e", lambda *t: ae.Modulate.apply(*t, True), lambda a, n, b: a * n + b, (vec[1], norm, vec[2]))):
+        for off in (None, *range(len(args))):  # also with each gradient not needed in turn
+            got, want, kept_n = [], [], []
+            for f, out in ((ours, got), (plain, want)):
+                leaf = [t.clone().requires_grad_(i != off) for i, t in enumerate(args)]
+                seen = []
+                with torch.autograd.graph.saved_tensors_hooks(lambda t: seen.append(t) or t, lambda t: t):
+                    o = f(*leaf)
+                o.backward(G3)
+                out.extend([o.detach(), *(t.grad for t in leaf)])
+                kept_n.append(sum(t.numel() for t in seen))
+            check(f"{name} input without gradient {off}: output", torch.equal(got[0], want[0]))
+            check(f"{name} input without gradient {off}: gradients", all((p is None) == (q is None) and (p is None or torch.allclose(p, q, rtol=1e-12, atol=1e-14)) for p, q in zip(got[1:], want[1:])))
+            check(f"{name} input without gradient {off}: saves no more than the stock version", off is not None or kept_n[0] <= kept_n[1], kept_n)
+    check("23e runs only when every gradient is needed", bwd_calls == [False, False, True], bwd_calls)  # 23a without h still needs both of the others
+
+    def refuse(*_):
+        raise ops.Unsupported("test")
+
+    ops.scale_bwd = refuse
+    leaf = [t.clone().requires_grad_() for t in (vec[1], norm, vec[2])]
+    ae.Modulate.apply(*leaf, True).backward(G3)
+    check("23e refused: stock steps", all(torch.equal(t.grad, w) for t, w in zip(leaf, (lambda p: (p[1], p[0], p[2]))(ref.scale_bwd(G3, norm, vec[1], True)))))
+finally:
+    ops._run, ops.scale_bwd = saved, saved_bwd
+for name, args in (("format", (u, v)), ("shape", (u.bfloat16(), v.bfloat16()[:2])), ("1 dimension", (u.bfloat16()[0, 0], v.bfloat16()[0, 0]))):
+    try:
+        ops.swiglu(*args)
+        check(f"refuses {name}", False)
+    except ops.Unsupported:
+        check(f"refuses {name}", True)
+b16 = lambda *s: torch.zeros(*s, dtype=torch.bfloat16)
+for name, f in (("23a vector differs per row", lambda: ops.gated_add(b16(1, 64, 96), b16(1, 64, 96), b16(1, 64, 96))), ("23a scalar", lambda: ops.gated_add(b16(1, 64, 96), b16(1), b16(1, 64, 96))),
+                ("23d rows not a multiple of 32", lambda: ops.modulate(b16(1, 40, 96), b16(1, 1, 96), b16(1, 1, 96))), ("23d format", lambda: ops.modulate(b16(1, 512, 1024).float(), b16(1, 1, 1024), b16(1, 1, 1024))),
+                ("23e rows not a multiple of 32", lambda: ops.scale_bwd(b16(1, 1000, 4096), b16(1, 1000, 4096), b16(1, 1, 4096))), ("23e format", lambda: ops.scale_bwd(b16(1, 512, 4096).float(), b16(1, 512, 4096), b16(1, 1, 4096))),
+                ("23e batch", lambda: ops.scale_bwd(b16(2, 512, 4096), b16(2, 512, 4096), b16(1, 1, 4096))), ("23e small tensor", lambda: ops.scale_bwd(b16(1, 32, 4096), b16(1, 32, 4096), b16(1, 1, 4096))),
+                ("23d small tensor", lambda: ops.modulate(b16(1, 480, 1024), b16(1, 1, 1024), b16(1, 1, 1024)))):
+    try:
+        f()
+        check(f"refuses {name}", False)
+    except ops.Unsupported:
+        check(f"refuses {name}", True)
+print("checks", n, "failed", len(bad), bad)
+sys.exit(bool(bad))

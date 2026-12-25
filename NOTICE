@@ -1,0 +1,16 @@
+p150a-kernels
+Copyright 2026 heresy
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project is not affiliated with or endorsed by Tenstorrent, the Kohaku-TT authors or Krea.
+Product names are used only to say what the software runs on and what was measured.
+
+Parts of the GEMM engine are adapted from Kohaku-TT's ktt_gemm (Apache License 2.0) and were modified:
+the plan rules, the multicast order and the accumulation order in cpp/ops/gemm/gemm.cpp and
+cpp/ops/gemm/kernels/{gemm_compute,gemm_a_writer,gemm_w_reader}.cpp.
+The rounding order of the element-wise kernels reproduces the one of Kohaku-TT and TT-NN so that the
+results stay bit-identical.
+
+The code is compiled against the headers of TT-Metalium / TT-NN (Apache License 2.0, Copyright Tenstorrent
+USA, Inc. and Tenstorrent AI ULC) and of the libraries they need, which tools/fetch_headers.sh downloads.
+They are not part of this repository.

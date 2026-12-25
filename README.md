@@ -1,0 +1,124 @@
+# p150a-kernels
+
+English | [한국어](README.ko.md)
+
+Kernels that speed up LoRA and LoKr training on the Tenstorrent **p150a** (Blackhole). They run on top of Kohaku-TT, a PyTorch backend, and fuse calculations that repeat in transformer training into single device programs, which removes format conversions and DRAM round trips.
+
+- **No loss of precision.** Most kernels return exactly the same bits as the stock operations. The exceptions are listed below.
+- **Off by default.** A kernel only runs where you call it.
+- Host code and device kernels are written in C++. There is no model code in this repository.
+
+Design: [docs/architecture.md](docs/architecture.md)
+
+## Training step
+
+Median time of one training step of Krea 2 on one p150a (110 cores, batch 1, LoRA rank 32, LoKr factor 8), as of 2026-12-25.
+
+| Case | Stock operations | With the kernels | Speedup |
+|---|---:|---:|---:|
+| LoRA 1024x1024 | 4.893 s | 3.680 s | 1.33x |
+| LoRA 512x512 | 1.323 s | 0.990 s | 1.34x |
+| LoKr 1024x1024 | 7.301 s | 4.608 s | 1.58x |
+| LoKr 512x512 | 2.042 s | 1.276 s | 1.60x |
+
+Times per kernel, other LoKr factors, memory and accuracy: [docs/results.md](docs/results.md)
+
+## Kernels
+
+| No. | Function | What it does | Compared with the stock operations |
+|---|---|---|---|
+| 16 | `tile_map_gemm(xs, w)` | Concatenation, head merging and tile permutation inside the matrix multiplication, without copies. Input, weight and output formats can differ | Bit-identical |
+| 1 | `sum_gemm([(x, w), ...])` | A sum of matrix multiplications in one program (base + LoRA) | Bit-identical |
+| 19 | `multi_gemm(x, [w, ...])` | Several multiplications that share one input | Bit-identical when the K blocks match |
+| 3 | `autograd.lokr.LoKrTile` | LoKr forward and backward without stacking, unstacking or format conversion | Output and dX bit-identical, dW1 and dW2 differ in the last digits |
+| 13 | no. 3 with `mcast=True` | dX and dW2 in one program. The intermediate never goes to DRAM | dX bit-identical to no. 3 |
+| 21 | no. 3 with `base=` | Adds the output of the base layer in the last stage of LoKr | Bit-identical |
+| 5 | `lora.lora_up_bwd(g, h, b)` | dH and dB of the LoRA up projection in one program | Differs in the last digits |
+| 29 | `autograd.lora.Down` | LoRA down projection and its gradients straight from a bf16 input, without an fp32 copy | Bit-identical |
+| silu | `ops.elementwise.silu_bwd(g, x)` | SiLU backward in one program | Bit-identical |
+| 23a | `gated_add(h, g, z)` | `h + g * z` | Bit-identical |
+| 23b | `gate(y, z)`, `gate_bwd` | `y * sigmoid(z)` and its gradients | Bit-identical |
+| 23c | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v` and both gradients | Bit-identical |
+| 23d | `modulate(n, a, b)` | `a * n + b` | Bit-identical |
+| 23e | `scale_bwd(d, z, a, shift)`, or 23a and 23d with `bwd=True` | Backward of 23a and 23d in one program: `d * a`, the sum of `d * z` and the sum of `d` over the tokens | Bit-identical |
+| 24 | `autograd.kept` | Keeps forward outputs so that checkpoint recomputation skips the matrix multiplication. Uses more memory | Bit-identical |
+
+LoKr kernels 3, 13 and 21 check a new size by themselves. The first time a size is met (w1, w2 and token count), it is compared once with the stock operations on random values, which takes 1 to 10 seconds, and the result is stored in `~/.cache/p150a_kernels/`. y and dX must have the same bits even before rounding to bf16, and the errors of dW1 and dW2 against fp64 must not exceed those of the stock operations. If the stock block does not fit in L1, the error decides instead of the bits. Kernels 13 and 21 are only used where they are faster. Sizes for models of width 3072, 3840, 4096, 4608 and 6144 with factor 4, 8 and 16 are already in `configs/lokr/`. If a side of w1 is over 16 or a side of w2 is not a multiple of 32, or if a size does not pass, `Unsupported` is raised and the caller should run the stock operation. `P150A_LOKR_SIZES=known` turns the check off.
+
+Three tile kernels need no build: `retile` (changes only shape and format), `addcast` (bf16 + fp32 in one step) and `rotate` (rotary position embedding).
+
+Some functions need no new device code: they get faster by calling existing operations differently.
+
+| Function | What it does | Compared with the stock operations |
+|---|---|---|
+| `ops.rms_norm(x, w, eps)` | RMSNorm straight from bf16, without the copy to fp32 | Output bit-identical, dX differs in the last digits |
+| `ops.permute(x, order)` | Last-axis permutation as a product with a permutation matrix | Bit-identical (except values below 1e-36) |
+| `autograd.lora.SumUpDown` | One LoRA layer: base dX and adapter dX in one program | Bit-identical |
+| `autograd.lokr.LoKrLinear` | One LoKr layer: the same | About one element in a million differs in the last digits |
+| `lora_down(x, a, wide=True)` | Spreads the rows of a narrow product over all cores | Bit-identical |
+| `LoKrTile` with `drop_z=True` | Skips writing an intermediate that the first checkpointed forward throws away | Bit-identical |
+| `autograd.cut.DropHead` | Backward of a slice that drops leading tokens | Bit-identical |
+
+Where the last digits differ, the error against an fp64 reference is the same as for the stock operations. Only the order of summation changes.
+
+## Requirements
+- One p150a, Linux, x86-64
+- `kohakutt` 0.1.0 (TT-Metal v0.81.1) and PyTorch 2.15
+- `g++` with C++20
+
+Other versions are untested. Reading bfp8 weights without unpacking them only works with the `kohakutt` build it was verified on. With any other build such inputs are refused.
+
+## Build and test
+```bash
+export P150A_PYTHON=/path/to/venv/bin/python   # the Python that has kohakutt
+tools/fetch_headers.sh                         # once, downloads the TT-Metal headers
+tools/build.sh
+tests/run.sh cpu                               # no card needed, a few seconds
+tests/run.sh card                              # on the card, a few minutes
+```
+There is no install step. Point `PYTHONPATH` at `<repository>/python`.
+```bash
+export PYTHONPATH=$PWD/python
+$P150A_PYTHON -m p150a_kernels doctor                 # environment, core grid, library
+$P150A_PYTHON -m p150a_kernels selftest --mode strict
+$P150A_PYTHON -m p150a_kernels bench --compare reference,strict --repeats 3
+```
+
+## Usage
+```python
+import p150a_kernels as pk
+
+y = pk.sum_gemm([(x, w), (h, b)])                 # x @ w + h @ b
+h = pk.tile_map_gemm(x, a.t(), out_dtype=a.dtype) # an fp32 result straight from a bf16 x
+```
+The examples show how to use the kernels in a layer.
+- [examples/lora_linear.py](examples/lora_linear.py): a LoRA linear layer, compared with the stock operations bit by bit and timed
+- [examples/lokr_linear.py](examples/lokr_linear.py): a LoKr adapter term, compared with fp64 on the CPU
+
+Kernels 16, 1 and 19 take a `mode`.
+
+| `mode` | Behaviour |
+|---|---|
+| `reference` | Uses the stock operations |
+| `strict` | Uses the kernel only and raises if it cannot |
+| `auto` | Compares the bits once per shape and uses the kernel only if they match |
+
+Inputs a kernel cannot handle are refused with `Unsupported` before anything reaches the card. Fall back to the stock operation in that case.
+
+## Recommended setting: `KTT_NORM_DYNAMIC=0`
+`F.rms_norm` of `kohakutt` 0.1.0 sometimes returns one wrong tile row (32 rows) without raising an error. We reproduced it with PyTorch and `kohakutt` alone, so it can happen without this package too. Inputs in bf16, which `ops.rms_norm` uses, hit it more often than fp32. We have not seen it with `KTT_NORM_DYNAMIC=0`:
+
+| Input | Default | `KTT_NORM_DYNAMIC=0` |
+|---|---:|---:|
+| bf16 | 90 wrong of 7,025 | 0 of 74,380 |
+| fp32 | 3 wrong of 8,500 | 0 of 8,505 |
+
+A training run gave bit-identical losses and weights with and without the setting, at the same speed. We do not know the cause. Set the variable before `kohakutt` is imported, and check the loss for `inf` during training.
+
+## Limits
+- Verified on the p150a only. The core grid and the free L1 are read from the device, but the element-wise kernels reproduce the rounding of this card. Run the tests first on any other card.
+- The default layout uses 110 cores (11 x 10). Tuned plans for 120 cores are included, but the runtime they need is not.
+- Run one program at a time on the card. Stopping a running program with `SIGKILL` can leave the card in need of a reset.
+
+## License
+Apache License 2.0. Parts are adapted from the matrix multiplication kernel of Kohaku-TT, see [NOTICE](NOTICE). This is not an official Tenstorrent or Kohaku-TT project.
