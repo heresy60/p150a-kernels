@@ -5,6 +5,7 @@ English | [한국어](results.ko.md)
 Training results per model:
 
 - [Krea 2](models/krea2.md)
+- [MOSS-Image](models/moss.md)
 
 This page has the times of the kernels themselves, which depend on the layer sizes and not on the model. As of 2026-12-25, one p150a, 110 cores, `kohakutt` 0.1.0.
 
@@ -34,6 +35,10 @@ This page has the times of the kernels themselves, which depend on the layer siz
 | `modulate` | a \* n + b | 0.734 | 0.377 | -48.6% |
 | `scale_bwd` | backward of h + g \* z | 0.852 | 0.520 | -39.0% |
 | `scale_bwd` | backward of a \* n + b | 0.980 | 0.523 | -46.6% |
+| `situ` | SiTU, 16384 -> 8192, forward | 10.550 | 1.550 | -85.3% |
+| `situ_bwd` | SiTU, backward | 23.303 | 1.807 | -92.2% |
+| `attention_backward` | accurate backward, 24 heads x 128, 24 k/v heads | 137.900 | 71.200 | -48.4% |
+| `attention_backward` | accurate backward, 48 heads x 128, 12 k/v heads | 239.300 | 134.800 | -43.7% |
 | `retile.stack` | stack 6144 as 8 slices, bf16 -> fp32 | 1.438 | 0.398 | -72.3% |
 | `retile.unstack` | unstack 8 slices, fp32 -> bf16 | 1.393 | 0.352 | -74.7% |
 | `addcast.add` | bf16 + fp32, width 6144 | 0.689 | 0.474 | -31.2% |
@@ -41,6 +46,18 @@ This page has the times of the kernels themselves, which depend on the layer siz
 | `rotate.rotate` | rotary embedding, 48 heads x 128 | 3.942 | 0.738 | -81.3% |
 
 Small inputs (around 100 tokens) can be slower than the stock operations.
+
+### Accuracy of `attention_backward`
+
+Worst relative error against fp64 over 58 inputs from real training steps of the Krea 2 block that uses it. "Before" is the same formula built from stock operations in fp32.
+
+| Inputs | dq | dk | dv |
+|---|---:|---:|---:|
+| LoKr 512x512, 26 images | 1.01% -> 0.26% | 30.3% -> 0.59% | 22.1% -> 0.31% |
+| LoRA 512x512, 26 images | 0.72% -> 0.25% | 7.8% -> 0.37% | 7.8% -> 0.54% |
+| LoKr 1024x1024, 1 image, 6 steps | 0.66% -> 0.26% | 23.1% -> 0.53% | 10.8% -> 0.17% |
+
+The scores of this block are in the thousands. There the fp32 matrix product alone is off by enough to change which token the softmax picks, so q and k are split into their leading 8 bits and the rest. On one input of MOSS-Image, dk and dv got better but dq slightly worse (0.175% -> 0.189%), so the MOSS-Image results do not use this function.
 
 ### Functions without new device code
 

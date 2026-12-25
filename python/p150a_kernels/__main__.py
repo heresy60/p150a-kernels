@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "../.."))
 CARD = "tests/card/"
 SCRIPTS = {**{n: f"{CARD}card_gemm.py {n}" for n in ("tile_map_gemm", "sum_gemm", "multi_gemm")}, "lokr": CARD + "card_lokr_add.py 1120", "lokr_fused": CARD + "card_fused.py 1088", "lora_up_bwd": CARD + "card_lora.py 1088"}
-CPU = ("tests/cpu/reference_numpy.py", "tests/cpu/cpu_topology.py", "tests/cpu/cpu_layout.py", "tests/backends/cpu_registry.py", "tests/cpu/cpu_precision.py", "tests/cpu/cpu_elementwise.py")
+CPU = ("tests/cpu/reference_numpy.py", "tests/cpu/cpu_topology.py", "tests/cpu/cpu_layout.py", "tests/backends/cpu_registry.py", "tests/cpu/cpu_precision.py", "tests/cpu/cpu_elementwise.py", "tests/cpu/cpu_attention.py")
 
 
 def telemetry():

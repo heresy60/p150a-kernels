@@ -116,5 +116,51 @@ for name, f in (("gated_add vector differs per row", lambda: ops.gated_add(b16(1
         check(f"refuses {name}", False)
     except ops.Unsupported:
         check(f"refuses {name}", True)
+# SiTU: [h | g] in one tensor
+x = torch.cat([r(2, 64, 96) * 40, r(2, 64, 96) * 6], -1)
+x[0, 0, :8] = x[0, 0, 96:104] = torch.tensor([0, -0.0, 4, -4, 25, -25, -6.75, 60], dtype=torch.float64)
+d = r(2, 64, 96)
+
+
+def autograd_situ(x, up, gate):
+    h, g = x.chunk(2, -1)
+    return (gate * torch.tanh(g / gate) * torch.sigmoid(g)) * (up * torch.tanh(h / up))
+
+
+saved_situ = ops.situ, ops.situ_bwd
+try:
+    for up, gate in ((25.0, 4.0), (10.0, 3.0)):
+        a = x.clone().requires_grad_()
+        y = autograd_situ(a, up, gate)
+        y.backward(d)
+        check(f"situ {up} {gate}: reference forward", torch.allclose(ref.situ(x, up, gate), y.detach(), rtol=1e-12, atol=1e-14))
+        check(f"situ {up} {gate}: reference backward", torch.allclose(ref.situ_bwd(d, x, up, gate), a.grad, rtol=1e-11, atol=1e-13))
+        used = []
+        ops.situ = lambda *t: used.append("forward") or ref.situ(*t)
+        ops.situ_bwd = lambda *t: used.append("backward") or ref.situ_bwd(*t)
+        for fwd in (True, False):
+            for bwd in (True, False):
+                for kept in (None, y.detach()):
+                    used.clear()
+                    b = x.clone().requires_grad_()
+                    stored = []
+                    with torch.autograd.graph.saved_tensors_hooks(lambda t: stored.append(t.shape) or t, lambda t: t):
+                        z = ae.SiTU.apply(b, up, gate, fwd, bwd, kept)
+                    z.backward(d)
+                    check(f"situ {up} {gate} {fwd} {bwd} {kept is None}: gradients", torch.equal(b.grad, ref.situ_bwd(d, x, up, gate)) and torch.allclose(z, y, rtol=1e-12, atol=1e-14))
+                    check(f"situ {up} {gate} {fwd} {bwd} {kept is None}: which side ran", used == ["forward"] * (fwd and kept is None) + ["backward"] * bwd, used)
+                    check(f"situ {up} {gate} {fwd} {bwd} {kept is None}: saves the input only", stored == [x.shape], stored)
+finally:
+    ops.situ, ops.situ_bwd = saved_situ
+f16 = x.bfloat16()
+check("situ rounds once at the end", torch.equal(ref.situ(f16), ref.situ(f16.float()).bfloat16()))
+for name, f in (("situ format", lambda: ops.situ(b16(1, 64, 128).float())), ("situ width", lambda: ops.situ(b16(1, 64, 96))), ("situ 1 dimension", lambda: ops.situ(b16(128))), ("situ empty", lambda: ops.situ(b16(0, 64, 128))),
+                ("situ_bwd gradient shape", lambda: ops.situ_bwd(b16(1, 64, 128), b16(1, 64, 128))), ("situ_bwd gradient format", lambda: ops.situ_bwd(b16(1, 64, 64).float(), b16(1, 64, 128))),
+                ("situ zero parameter", lambda: ops.situ(b16(1, 64, 128), 0.0)), ("situ infinite parameter", lambda: ops.situ(b16(1, 64, 128), 25.0, float("inf")))):
+    try:
+        f()
+        check(f"refuses {name}", False)
+    except ops.Unsupported:
+        check(f"refuses {name}", True)
 print("checks", n, "failed", len(bad), bad)
 sys.exit(bool(bad))

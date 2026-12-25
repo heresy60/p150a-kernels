@@ -39,3 +39,23 @@ def modulate(n, a, b):
 def scale_bwd(d, z, a, shift=False):
     """(d * a, sum over the rows of d * z[, sum over the rows of d])"""
     return d * a, (d * z).sum_to_size(a.shape), *((d.sum_to_size(a.shape),) if shift else ())
+
+
+def _situ_parts(x, up, gate):
+    h, g = x.to(torch.promote_types(torch.float32, x.dtype)).chunk(2, -1)
+    return torch.tanh(h / up), torch.tanh(g / gate), torch.sigmoid(g)
+
+
+def situ(x, up=25.0, gate=4.0):
+    """(gate tanh(g/gate) sigmoid(g)) * (up tanh(h/up)). h and g are the two halves of x. fp32 inside, rounded to the format of x once at the end."""
+    th, tg, s = _situ_parts(x, up, gate)
+    return ((gate * tg * s) * (up * th)).to(x.dtype)
+
+
+def situ_bwd(d, x, up=25.0, gate=4.0):
+    """Gradient for x, both halves in one tensor."""
+    th, tg, s = _situ_parts(x, up, gate)
+    d = d.to(th.dtype) * s
+    dh = d * (gate * tg) * (1 - th * th)
+    dg = d * (up * th) * ((1 - tg * tg) + gate * tg * (1 - s))
+    return torch.cat([dh.to(x.dtype), dg.to(x.dtype)], -1)

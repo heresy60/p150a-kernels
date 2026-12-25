@@ -124,6 +124,30 @@
    "after": 0.523
   },
   {
+   "kernel": "situ",
+   "operation": "SiTU, 16384 -> 8192, forward",
+   "before": 10.55,
+   "after": 1.55
+  },
+  {
+   "kernel": "situ_bwd",
+   "operation": "SiTU, backward",
+   "before": 23.303,
+   "after": 1.807
+  },
+  {
+   "kernel": "attention_backward",
+   "operation": "accurate backward, 24 heads x 128, 24 k/v heads",
+   "before": 137.9,
+   "after": 71.2
+  },
+  {
+   "kernel": "attention_backward",
+   "operation": "accurate backward, 48 heads x 128, 12 k/v heads",
+   "before": 239.3,
+   "after": 134.8
+  },
+  {
    "kernel": "retile.stack",
    "operation": "stack 6144 as 8 slices, bf16 -> fp32",
    "before": 1.4385,

@@ -20,12 +20,27 @@ Batch 1, LoRA rank 32, LoKr factor 8, as of 2026-12-25.
 
 | Case | Stock operations | With the kernels | Speedup |
 |---|---:|---:|---:|
-| LoRA 1024x1024 | 4.893 s | 3.680 s | 1.33x |
-| LoRA 512x512 | 1.323 s | 0.990 s | 1.34x |
-| LoKr 1024x1024 | 7.301 s | 4.608 s | 1.58x |
-| LoKr 512x512 | 2.042 s | 1.276 s | 1.60x |
+| LoRA 1024x1024 | 4.893 s | 3.469 s | 1.41x |
+| LoRA 512x512 | 1.323 s | 1.028 s | 1.29x |
+| LoKr 1024x1024 | 7.301 s | 4.454 s | 1.64x |
+| LoKr 512x512 | 2.042 s | 1.264 s | 1.62x |
 
-Other LoKr factors, memory and accuracy: [docs/models/krea2.md](docs/models/krea2.md)
+Other LoKr factors, memory, accuracy, and why some attention blocks run in HiFi4: [docs/models/krea2.md](docs/models/krea2.md)
+
+### MOSS-Image
+
+Batch 1, LoRA rank 32, as of 2026-12-25.
+
+| Case | Stock operations | After | Speedup |
+|---|---:|---:|---:|
+| LoRA 1024x1024 | 6.248 s | 1.952 s | 3.20x |
+| LoRA 512x512 | 1.630 s | 0.441 s | 3.70x |
+| LoKr factor 8, 1024x1024 | 10.480 s | 2.533 s | 4.14x |
+| LoKr factor 8, 512x512 | 3.309 s | 0.604 s | 5.48x |
+| LoKr factor 16, 1024x1024 | 12.974 s | 2.574 s | 5.04x |
+| LoKr factor 16, 512x512 | 4.430 s | 0.678 s | 6.53x |
+
+This includes less recomputation on the model side. What saved how much, memory and accuracy: [docs/models/moss.md](docs/models/moss.md)
 
 ## Kernels
 
@@ -47,6 +62,9 @@ Times per kernel: [docs/results.md](docs/results.md)
 |  | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v` and both gradients | Bit-identical |
 |  | `modulate(n, a, b)` | `a * n + b` | Bit-identical |
 |  | `scale_bwd(d, z, a, shift)`, or `gated_add` and `modulate` with `bwd=True` | Backward of `gated_add` and `modulate` in one program: `d * a`, the sum of `d * z` and the sum of `d` over the tokens | Bit-identical |
+|  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))` with h and g in the two halves of x, and its gradient. fp32 inside, no build needed | Bit-identical |
+| **Attention** | `ops.attention.attention_backward(grad, q, k, v, keys=, chunk=)` | dq, dk and dv in fp32 for layers whose queries look almost only at one token, where the usual fused backward is too inaccurate. Softmax, row sums and dS run in one program, no build needed | Not bit-identical. On real inputs the worst error fell from 30% to 0.6% |
+|  | `ops.attention.split_heads`, `join_heads` | `[1, L, H*D]` <-> `[H, L, D]` by whole tiles, for any token count | Bit-identical |
 | **Tiles (no build needed)** | `retile.stack`, `retile.unstack` | Stacks the slices of the last axis (and back) and converts bf16 <-> fp32 in one step | Bit-identical |
 |  | `addcast.add(y, d)` | bf16 + fp32 -> bf16 in one step, for adding an adapter output to the base output | Rounds once instead of twice, so the last digit can differ |
 |  | `rotate.rotate(x, cos, sin, shape)` | Rotary position embedding (half-split) in one program instead of six | Bit-identical |

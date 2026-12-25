@@ -1,6 +1,9 @@
 """Element-wise kernels: SiLU backward, residual, attention gate, SwiGLU, modulation. bf16 only. Steps that the stock version runs as several programs run in one program, and every step still rounds as before."""
+import math
+
 import torch
 
+from ..backends import registry
 from ..config import Unsupported
 from ..runtime import launch as core
 
@@ -86,3 +89,26 @@ def scale_bwd(d, z, a, shift=False, *, step=0):
         raise Unsupported("for small tensors the stock version uses a different product")
     n = 1 + shift
     return core.launch("scale_bwd", [core.plain(t) for t in (d, z, a)], [rows, columns, int(shift), step], [d.dim(), *d.shape] + [a.dim(), *a.shape] * n, [core.SCALAR[torch.bfloat16]] * (1 + n))
+
+
+def _situ_check(x, up, gate, d=None):
+    if any(t.dtype != torch.bfloat16 or core.storage_format(t).startswith("bfp") for t in ((x,) if d is None else (d, x))):
+        raise Unsupported("bf16 only")
+    if x.dim() < 2 or not x.numel() or x.shape[-1] % 64:
+        raise Unsupported("at least 2 dimensions and a width that is a multiple of 64")  # each half has to start at a tile
+    if d is not None and tuple(d.shape) != (*x.shape[:-1], x.shape[-1] // 2):
+        raise Unsupported("the gradient has to be half as wide as the input")
+    if not all(math.isfinite(v) and v > 0 for v in (up, gate)):
+        raise Unsupported("up and gate have to be positive")
+
+
+def situ(x, up=25.0, gate=4.0):
+    """(gate tanh(g/gate) sigmoid(g)) * (up tanh(h/up)). h and g are the first and second half of the last axis of x. fp32 inside."""
+    _situ_check(x, up, gate)
+    return registry.backend().situ.situ(core.plain(x), float(up), float(gate))
+
+
+def situ_bwd(d, x, up=25.0, gate=4.0):
+    """Derivative of situ for x, both halves in one tensor."""
+    _situ_check(x, up, gate, d)
+    return registry.backend().situ.situ_bwd(core.plain(d), core.plain(x), float(up), float(gate))

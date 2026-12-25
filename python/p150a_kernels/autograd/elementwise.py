@@ -4,6 +4,7 @@ from torch.nn import functional as F
 
 from ..config import Unsupported
 from ..ops import elementwise as ops
+from ..reference import elementwise as ref
 
 
 def _scale_bwd(d, z, a, shift):
@@ -107,3 +108,21 @@ class Modulate(torch.autograd.Function):
         if out is not None:
             return out[1], out[0], out[2], None
         return (d * n).sum_to_size(a.shape) if need_a else None, d * a if need_n else None, d.sum_to_size(a.shape) if need_b else None, None
+
+
+class SiTU(torch.autograd.Function):
+    """(gate tanh(g/gate) sigmoid(g)) * (up tanh(h/up)) with [h | g] in one tensor. Saves only that tensor. fwd and bwd choose the kernel for each direction on its own;
+    the other side runs the stock steps, with the same bits. kept: the output from an earlier forward, returned instead of computing it again (checkpoint replay)."""
+
+    @staticmethod
+    def forward(ctx, x, up=25.0, gate=4.0, fwd=True, bwd=True, kept=None):
+        ctx.save_for_backward(x)
+        ctx.args = up, gate, bwd
+        if kept is not None:
+            return kept.view_as(kept)
+        return (ops if fwd else ref).situ(x, up, gate)
+
+    @staticmethod
+    def backward(ctx, d):
+        (x,), (up, gate, bwd) = ctx.saved_tensors, ctx.args
+        return (ops if bwd else ref).situ_bwd(d, x, up, gate), None, None, None, None, None

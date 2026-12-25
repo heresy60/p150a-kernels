@@ -20,12 +20,27 @@ p150a 1장, 110코어에서 잰 학습 한 스텝의 중앙값입니다. 모델�
 
 | 조건 | 기본 연산 | 커널 적용 | 배속 |
 |---|---:|---:|---:|
-| LoRA 1024x1024 | 4.893초 | 3.680초 | 1.33x |
-| LoRA 512x512 | 1.323초 | 0.990초 | 1.34x |
-| LoKr 1024x1024 | 7.301초 | 4.608초 | 1.58x |
-| LoKr 512x512 | 2.042초 | 1.276초 | 1.60x |
+| LoRA 1024x1024 | 4.893초 | 3.469초 | 1.41x |
+| LoRA 512x512 | 1.323초 | 1.028초 | 1.29x |
+| LoKr 1024x1024 | 7.301초 | 4.454초 | 1.64x |
+| LoKr 512x512 | 2.042초 | 1.264초 | 1.62x |
 
-다른 LoKr factor, 메모리, 정확도: [docs/models/krea2.ko.md](docs/models/krea2.ko.md)
+다른 LoKr factor, 메모리, 정확도, 어텐션 일부를 HiFi4로 돌리는 까닭: [docs/models/krea2.ko.md](docs/models/krea2.ko.md)
+
+### MOSS-Image
+
+배치 1, LoRA rank 32, 2026-12-25 기준.
+
+| 조건 | 기본 연산 | 적용 후 | 배속 |
+|---|---:|---:|---:|
+| LoRA 1024x1024 | 6.248초 | 1.952초 | 3.20x |
+| LoRA 512x512 | 1.630초 | 0.441초 | 3.70x |
+| LoKr factor 8, 1024x1024 | 10.480초 | 2.533초 | 4.14x |
+| LoKr factor 8, 512x512 | 3.309초 | 0.604초 | 5.48x |
+| LoKr factor 16, 1024x1024 | 12.974초 | 2.574초 | 5.04x |
+| LoKr factor 16, 512x512 | 4.430초 | 0.678초 | 6.53x |
+
+모델 쪽에서 재계산을 줄인 것까지 들어 있다. 무엇이 얼마를 줄였는지, 메모리, 정확도: [docs/models/moss.ko.md](docs/models/moss.ko.md)
 
 ## 커널
 
@@ -47,6 +62,9 @@ p150a 1장, 110코어에서 잰 학습 한 스텝의 중앙값입니다. 모델�
 |  | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v`와 그 미분 둘 | 비트 같음 |
 |  | `modulate(n, a, b)` | `a * n + b` | 비트 같음 |
 |  | `scale_bwd(d, z, a, shift)`, 또는 `gated_add`와 `modulate`에 `bwd=True` | `gated_add`와 `modulate`의 역전파를 한 프로그램에서: `d * a`, `d * z`의 토큰 합, `d`의 토큰 합 | 비트 같음 |
+|  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))`와 그 미분. h와 g는 x의 앞뒤 절반. 중간 계산은 fp32, 빌드 필요 없음 | 비트 같음 |
+| **어텐션** | `ops.attention.attention_backward(grad, q, k, v, keys=, chunk=)` | 질의가 거의 한 토큰만 보는 층을 위한 fp32 역전파(dq, dk, dv). 이런 층에서는 보통의 묶음 역전파가 너무 부정확하다. softmax, 행 합, dS를 한 프로그램에서 계산. 빌드 필요 없음 | 비트는 다르다. 실제 입력에서 최악 오차가 30%에서 0.6%로 줄었다 |
+|  | `ops.attention.split_heads`, `join_heads` | `[1, L, H*D]` <-> `[H, L, D]`를 타일째로. 토큰 수는 아무 값이나 | 비트 같음 |
 | **타일(빌드 필요 없음)** | `retile.stack`, `retile.unstack` | 마지막 축의 조각을 쌓고 푸는 일과 bf16 <-> fp32 변환을 한 번에 | 비트 같음 |
 |  | `addcast.add(y, d)` | bf16 + fp32 -> bf16을 한 번에. 어댑터 출력을 본체 출력에 더할 때 | 두 번 하던 반올림을 한 번만 해서 끝자리가 다를 수 있음 |
 |  | `rotate.rotate(x, cos, sin, shape)` | 로터리 위치 임베딩(half-split). 여섯 번 실행하던 것을 한 프로그램으로 | 비트 같음 |
