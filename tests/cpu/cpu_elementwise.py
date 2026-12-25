@@ -1,4 +1,4 @@
-"""Formulas and gradient hookup of silu_bwd and kernel 23 (without a card). python cpu_elementwise.py"""
+"""Formulas and gradient hookup of the element-wise kernels (without a card). python cpu_elementwise.py"""
 import os
 import sys
 
@@ -67,14 +67,14 @@ try:
         F.silu(u.clone().requires_grad_()) * v.clone().requires_grad_()
     check("number of saved tensors", ours == 2 and len(kept) == 3, (ours, len(kept)))
 
-    # 23a, 23b, 23d: bit-identical to the autograd of the stock formula? (only dz of gate is compared by difference, because the stock version calls sigmoid_backward directly)
-    h, y3, z, norm, G3 = (r(1, 512, 1024) for _ in range(5))  # 23d from 512 tiles on
+    # gated_add, gate, modulate: bit-identical to the autograd of the stock formula? (only dz of gate is compared by difference, because the stock version calls sigmoid_backward directly)
+    h, y3, z, norm, G3 = (r(1, 512, 1024) for _ in range(5))  # modulate runs from 512 tiles on
     vec = [r(1, 1, 1024) for _ in range(3)]
-    for name, ours, plain, args in (("23a", ae.GatedAdd.apply, lambda h, g, z: h + g * z, (h, vec[0], z)),
-                                    ("23b", ae.Gate.apply, lambda y, z: y * torch.sigmoid(z), (y3, z)),
-                                    ("23d", ae.Modulate.apply, lambda a, n, b: a * n + b, (vec[1], norm, vec[2])),
-                                    ("23a+e", lambda *t: ae.GatedAdd.apply(*t, True), lambda h, g, z: h + g * z, (h, vec[0], z)),
-                                    ("23d+e", lambda *t: ae.Modulate.apply(*t, True), lambda a, n, b: a * n + b, (vec[1], norm, vec[2]))):
+    for name, ours, plain, args in (("gated_add", ae.GatedAdd.apply, lambda h, g, z: h + g * z, (h, vec[0], z)),
+                                    ("gate", ae.Gate.apply, lambda y, z: y * torch.sigmoid(z), (y3, z)),
+                                    ("modulate", ae.Modulate.apply, lambda a, n, b: a * n + b, (vec[1], norm, vec[2])),
+                                    ("gated_add + scale_bwd", lambda *t: ae.GatedAdd.apply(*t, True), lambda h, g, z: h + g * z, (h, vec[0], z)),
+                                    ("modulate + scale_bwd", lambda *t: ae.Modulate.apply(*t, True), lambda a, n, b: a * n + b, (vec[1], norm, vec[2]))):
         for off in (None, *range(len(args))):  # also with each gradient not needed in turn
             got, want, kept_n = [], [], []
             for f, out in ((ours, got), (plain, want)):
@@ -88,7 +88,7 @@ try:
             check(f"{name} input without gradient {off}: output", torch.equal(got[0], want[0]))
             check(f"{name} input without gradient {off}: gradients", all((p is None) == (q is None) and (p is None or torch.allclose(p, q, rtol=1e-12, atol=1e-14)) for p, q in zip(got[1:], want[1:])))
             check(f"{name} input without gradient {off}: saves no more than the stock version", off is not None or kept_n[0] <= kept_n[1], kept_n)
-    check("23e runs only when every gradient is needed", bwd_calls == [False, False, True], bwd_calls)  # 23a without h still needs both of the others
+    check("scale_bwd runs only when every gradient is needed", bwd_calls == [False, False, True], bwd_calls)  # gated_add without h still needs both of the others
 
     def refuse(*_):
         raise ops.Unsupported("test")
@@ -96,7 +96,7 @@ try:
     ops.scale_bwd = refuse
     leaf = [t.clone().requires_grad_() for t in (vec[1], norm, vec[2])]
     ae.Modulate.apply(*leaf, True).backward(G3)
-    check("23e refused: stock steps", all(torch.equal(t.grad, w) for t, w in zip(leaf, (lambda p: (p[1], p[0], p[2]))(ref.scale_bwd(G3, norm, vec[1], True)))))
+    check("scale_bwd refused: stock steps", all(torch.equal(t.grad, w) for t, w in zip(leaf, (lambda p: (p[1], p[0], p[2]))(ref.scale_bwd(G3, norm, vec[1], True)))))
 finally:
     ops._run, ops.scale_bwd = saved, saved_bwd
 for name, args in (("format", (u, v)), ("shape", (u.bfloat16(), v.bfloat16()[:2])), ("1 dimension", (u.bfloat16()[0, 0], v.bfloat16()[0, 0]))):
@@ -106,11 +106,11 @@ for name, args in (("format", (u, v)), ("shape", (u.bfloat16(), v.bfloat16()[:2]
     except ops.Unsupported:
         check(f"refuses {name}", True)
 b16 = lambda *s: torch.zeros(*s, dtype=torch.bfloat16)
-for name, f in (("23a vector differs per row", lambda: ops.gated_add(b16(1, 64, 96), b16(1, 64, 96), b16(1, 64, 96))), ("23a scalar", lambda: ops.gated_add(b16(1, 64, 96), b16(1), b16(1, 64, 96))),
-                ("23d rows not a multiple of 32", lambda: ops.modulate(b16(1, 40, 96), b16(1, 1, 96), b16(1, 1, 96))), ("23d format", lambda: ops.modulate(b16(1, 512, 1024).float(), b16(1, 1, 1024), b16(1, 1, 1024))),
-                ("23e rows not a multiple of 32", lambda: ops.scale_bwd(b16(1, 1000, 4096), b16(1, 1000, 4096), b16(1, 1, 4096))), ("23e format", lambda: ops.scale_bwd(b16(1, 512, 4096).float(), b16(1, 512, 4096), b16(1, 1, 4096))),
-                ("23e batch", lambda: ops.scale_bwd(b16(2, 512, 4096), b16(2, 512, 4096), b16(1, 1, 4096))), ("23e small tensor", lambda: ops.scale_bwd(b16(1, 32, 4096), b16(1, 32, 4096), b16(1, 1, 4096))),
-                ("23d small tensor", lambda: ops.modulate(b16(1, 480, 1024), b16(1, 1, 1024), b16(1, 1, 1024)))):
+for name, f in (("gated_add vector differs per row", lambda: ops.gated_add(b16(1, 64, 96), b16(1, 64, 96), b16(1, 64, 96))), ("gated_add scalar", lambda: ops.gated_add(b16(1, 64, 96), b16(1), b16(1, 64, 96))),
+                ("modulate rows not a multiple of 32", lambda: ops.modulate(b16(1, 40, 96), b16(1, 1, 96), b16(1, 1, 96))), ("modulate format", lambda: ops.modulate(b16(1, 512, 1024).float(), b16(1, 1, 1024), b16(1, 1, 1024))),
+                ("scale_bwd rows not a multiple of 32", lambda: ops.scale_bwd(b16(1, 1000, 4096), b16(1, 1000, 4096), b16(1, 1, 4096))), ("scale_bwd format", lambda: ops.scale_bwd(b16(1, 512, 4096).float(), b16(1, 512, 4096), b16(1, 1, 4096))),
+                ("scale_bwd batch", lambda: ops.scale_bwd(b16(2, 512, 4096), b16(2, 512, 4096), b16(1, 1, 4096))), ("scale_bwd small tensor", lambda: ops.scale_bwd(b16(1, 32, 4096), b16(1, 32, 4096), b16(1, 1, 4096))),
+                ("modulate small tensor", lambda: ops.modulate(b16(1, 480, 1024), b16(1, 1, 1024), b16(1, 1, 1024)))):
     try:
         f()
         check(f"refuses {name}", False)

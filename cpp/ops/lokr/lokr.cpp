@@ -1,4 +1,4 @@
-// Two small programs used by kernel 3 (LoKr) and kernel 5 (LoRA backward): mix (left mix) and contract (the product that reduces the long axis).
+// Two small programs used by the LoKr backward and the LoRA up backward: mix (left mix) and contract (the product that reduces the long axis).
 #include "p150a/program.hpp"
 
 #include <sstream>

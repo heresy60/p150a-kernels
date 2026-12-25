@@ -1,4 +1,4 @@
-// silu_bwd and kernel 23 (forward of a, b, c, d and backward of b, c): several element-wise steps on bf16 tensors of one shape in one program. Each step rounds as in the stock operations; only the trips of intermediates to DRAM are gone.
+// silu_bwd, gated_add, gate, swiglu and modulate, with the backward of gate and swiglu: several element-wise steps on bf16 tensors of one shape in one program. Each step rounds as in the stock operations; only the trips of intermediates to DRAM are gone.
 #include "p150a/program.hpp"
 
 #include <sstream>

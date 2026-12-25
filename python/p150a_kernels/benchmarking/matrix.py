@@ -9,12 +9,12 @@ import statistics as st
 
 from ..precision.regression import accepted
 
-REQUIRES = {"13": ("3",), "21": ("3",), "22": ("3",)}
+REQUIRES = {"lokr_fused": ("lokr",), "lokr_add": ("lokr",)}  # lokr_add: adding the base output inside the kernel
 ROUNDS, STEPS = 6, 5  # six blocks of 5 steps per combination = 30 steps
 
 
 def closure(ids):
-    """Combination including prerequisites (in number order)."""
+    """Combination including prerequisites (short names first)."""
     out, todo = set(), [str(v) for v in ids]
     while todo:
         k = todo.pop()
@@ -53,7 +53,7 @@ def schedule(keys, rounds=ROUNDS):
 
 
 def plan(features, specs, verdicts):
-    """Combinations to measure and their order. specs / verdicts are {"3,13": ...}. Combinations that did not pass feature 27 are left out with a reason. O is the baseline and is measured without a verdict."""
+    """Combinations to measure and their order. specs / verdicts are {"lokr,lokr_fused": ...}. Combinations that did not pass precision-audit are left out with a reason. O is the baseline and is measured without a verdict."""
     names = combos(features)
     keys = list(dict.fromkeys(",".join(v) for v in names.values()))
     excluded = {k: why for k in keys if k and (why := accepted(verdicts.get(k), specs.get(k, {})))}

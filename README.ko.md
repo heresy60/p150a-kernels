@@ -6,7 +6,7 @@ Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 �
 
 - **정밀도를 낮추지 않습니다.** 대부분의 커널은 기본 연산과 결과가 비트까지 같습니다. 같지 않은 것은 아래 표에 적었습니다.
 - **기본은 꺼져 있습니다.** 부르는 곳에서만 쓰입니다.
-- 새 C++ 호스트 코드와 카드 커널로 되어 있고, 모델 코드는 들어 있지 않습니다.
+- 호스트 코드와 카드 커널은 C++로 새로 작성했습니다. 타일 커널 셋만 Kohaku-TT의 파이썬 커널 도구로 만들었습니다. 모델 코드는 들어 있지 않습니다.
 
 구조: [docs/architecture.ko.md](docs/architecture.ko.md)
 
@@ -31,27 +31,28 @@ p150a 1장, 110코어에서 잰 학습 한 스텝의 중앙값입니다. 모델�
 
 커널별 시간: [docs/results.ko.md](docs/results.ko.md)
 
-| 번호 | 함수 | 하는 일 | 기본 연산과 비교 |
+| | 함수 | 하는 일 | 기본 연산과 비교 |
 |---|---|---|---|
-| 16 | `tile_map_gemm(xs, w)` | 입력 이어붙이기, head 합치기, 타일 순열을 복사 없이 행렬곱 안에서. 입력, 가중치, 출력의 형식을 따로 고를 수 있음 | 비트 같음 |
-| 1 | `sum_gemm([(x, w), ...])` | 여러 행렬곱의 합을 한 프로그램에서(본체 + LoRA) | 비트 같음 |
-| 19 | `multi_gemm(x, [w, ...])` | 입력이 같은 행렬곱 여러 개를 한 번에 | K 블록이 같은 묶음만 비트 같음 |
-| 3 | `autograd.lokr.LoKrTile` | LoKr의 순전파와 역전파. 쌓기, 풀기, 형식 변환이 없음 | 출력과 dX는 비트 같음, dW1과 dW2는 끝자리 차이 |
-| 13 | 3번 + `mcast=True` | dX와 dW2를 한 프로그램에서. 중간값을 DRAM에 쓰지 않음 | 3번과 dX가 비트 같음 |
-| 21 | 3번 + `base=` | LoKr 출력에 본체 출력까지 더하기 | 비트 같음 |
-| 5 | `lora.lora_up_bwd(g, h, b)` | LoRA 상향 투영의 dH와 dB를 한 번에 | 끝자리 차이 |
-| 29 | `autograd.lora.Down` | LoRA 하향 투영과 그 미분을 bf16 입력에서 바로(fp32 사본 없음) | 비트 같음 |
-| silu | `ops.elementwise.silu_bwd(g, x)` | SiLU 역전파를 한 프로그램에서 | 비트 같음 |
-| 23a | `gated_add(h, g, z)` | `h + g * z` | 비트 같음 |
-| 23b | `gate(y, z)`, `gate_bwd` | `y * sigmoid(z)`와 그 미분 | 비트 같음 |
-| 23c | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v`와 그 미분 둘 | 비트 같음 |
-| 23d | `modulate(n, a, b)` | `a * n + b` | 비트 같음 |
-| 23e | `scale_bwd(d, z, a, shift)`, 또는 23a와 23d에 `bwd=True` | 23a와 23d의 역전파를 한 프로그램에서: `d * a`, `d * z`의 토큰 합, `d`의 토큰 합 | 비트 같음 |
-| 24 | `autograd.kept` | 순전파 출력을 남겨 체크포인트 재계산에서 행렬곱을 건너뜀. 메모리를 더 씀 | 비트 같음 |
+| **행렬곱** | `tile_map_gemm(xs, w)` | 입력 이어붙이기, head 합치기, 타일 순열을 복사 없이 행렬곱 안에서. 입력, 가중치, 출력의 형식을 따로 고를 수 있음 | 비트 같음 |
+|  | `sum_gemm([(x, w), ...])` | 여러 행렬곱의 합을 한 프로그램에서(본체 + LoRA) | 비트 같음 |
+|  | `multi_gemm(x, [w, ...])` | 입력이 같은 행렬곱 여러 개를 한 번에 | K 블록이 같은 묶음만 비트 같음 |
+| **LoRA** | `lora.lora_up_bwd(g, h, b)` | LoRA 상향 투영의 dH와 dB를 한 번에 | 끝자리 차이 |
+|  | `autograd.lora.Down` | LoRA 하향 투영과 그 미분을 bf16 입력에서 바로(fp32 사본 없음) | 비트 같음 |
+| **LoKr** | `autograd.lokr.LoKrTile` | LoKr의 순전파와 역전파. 쌓기, 풀기, 형식 변환이 없음 | 출력과 dX는 비트 같음, dW1과 dW2는 끝자리 차이 |
+|  | `LoKrTile` + `mcast=True` | dX와 dW2를 한 프로그램에서. 중간값을 DRAM에 쓰지 않음 | dX가 이 옵션이 없을 때와 비트 같음 |
+|  | `LoKrTile` + `base=` | LoKr 출력에 본체 출력까지 더하기 | 비트 같음 |
+| **원소별 계산** | `ops.elementwise.silu_bwd(g, x)` | SiLU 역전파를 한 프로그램에서 | 비트 같음 |
+|  | `gated_add(h, g, z)` | `h + g * z` | 비트 같음 |
+|  | `gate(y, z)`, `gate_bwd` | `y * sigmoid(z)`와 그 미분 | 비트 같음 |
+|  | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v`와 그 미분 둘 | 비트 같음 |
+|  | `modulate(n, a, b)` | `a * n + b` | 비트 같음 |
+|  | `scale_bwd(d, z, a, shift)`, 또는 `gated_add`와 `modulate`에 `bwd=True` | `gated_add`와 `modulate`의 역전파를 한 프로그램에서: `d * a`, `d * z`의 토큰 합, `d`의 토큰 합 | 비트 같음 |
+| **타일(빌드 필요 없음)** | `retile.stack`, `retile.unstack` | 마지막 축의 조각을 쌓고 푸는 일과 bf16 <-> fp32 변환을 한 번에 | 비트 같음 |
+|  | `addcast.add(y, d)` | bf16 + fp32 -> bf16을 한 번에. 어댑터 출력을 본체 출력에 더할 때 | 두 번 하던 반올림을 한 번만 해서 끝자리가 다를 수 있음 |
+|  | `rotate.rotate(x, cos, sin, shape)` | 로터리 위치 임베딩(half-split). 여섯 번 실행하던 것을 한 프로그램으로 | 비트 같음 |
+| **체크포인트** | `autograd.kept` | 순전파 출력을 남겨 체크포인트 재계산에서 행렬곱을 건너뜀. 메모리를 더 씀 | 비트 같음 |
 
-LoKr 커널 3, 13, 21번은 처음 보는 크기를 스스로 확인합니다. 어떤 크기(w1, w2, 토큰 수)를 처음 만나면 임의 값으로 기본 연산과 한 번 비교하고(1~10초), 결과를 `~/.cache/p150a_kernels/`에 저장합니다. y와 dX는 bf16으로 반올림하기 전 값까지 비트가 같아야 하고, dW1과 dW2의 fp64 대비 오차는 기본 연산보다 크면 안 됩니다. 기본 연산의 블록이 L1에 들어가지 않으면 비트 대신 오차로 판정합니다. 13번과 21번은 더 빠른 크기에서만 씁니다. 폭 3072, 3840, 4096, 4608, 6144인 모델의 factor 4, 8, 16 크기는 `configs/lokr/`에 이미 들어 있습니다. w1의 한 변이 16을 넘거나 w2의 한 변이 32의 배수가 아니거나 확인을 통과하지 못하면 `Unsupported`로 거절하니, 호출한 쪽이 기본 연산으로 돌려야 합니다. `P150A_LOKR_SIZES=known`은 이 확인을 끕니다.
-
-빌드가 필요 없는 타일 커널도 세 개 있습니다: `retile`(모양과 형식만 바꾸기), `addcast`(bf16 + fp32를 한 번에), `rotate`(로터리 위치 임베딩).
+LoKr 커널은 처음 보는 크기를 스스로 확인합니다. 어떤 크기(w1, w2, 토큰 수)를 처음 만나면 임의 값으로 기본 연산과 한 번 비교하고(1~10초), 결과를 `~/.cache/p150a_kernels/`에 저장합니다. y와 dX는 bf16으로 반올림하기 전 값까지 비트가 같아야 하고, dW1과 dW2의 fp64 대비 오차는 기본 연산보다 크면 안 됩니다. 기본 연산의 블록이 L1에 들어가지 않으면 비트 대신 오차로 판정합니다. `mcast=True`와 `base=`는 더 빠른 크기에서만 씁니다. 폭 3072, 3840, 4096, 4608, 6144인 모델의 factor 4, 8, 16 크기는 `configs/lokr/`에 이미 들어 있습니다. w1의 한 변이 16을 넘거나 w2의 한 변이 32의 배수가 아니거나 확인을 통과하지 못하면 `Unsupported`로 거절하니, 호출한 쪽이 기본 연산으로 돌려야 합니다. `P150A_LOKR_SIZES=known`은 이 확인을 끕니다.
 
 새 카드 코드 없이 기존 연산을 다르게 불러 빨라지는 것도 있습니다.
 
@@ -65,7 +66,7 @@ LoKr 커널 3, 13, 21번은 처음 보는 크기를 스스로 확인합니다. �
 | `LoKrTile`의 `drop_z=True` | 체크포인트의 첫 순전파에서 버려질 중간값을 쓰지 않기 | 비트 같음 |
 | `autograd.cut.DropHead` | 앞쪽 토큰을 떼는 자르기의 역전파 | 비트 같음 |
 
-끝자리 차이가 있는 커널은 fp64 정답과 비교한 오차가 기본 연산과 같습니다. 합치는 순서만 다릅니다.
+끝자리 차이가 있는 커널은 fp64 정답과 비교한 오차가 기본 연산과 같습니다(`addcast`는 조금 더 작음). `addcast` 말고는 합치는 순서만 다릅니다.
 
 ## 필요한 것
 - p150a 1장, Linux, x86-64
@@ -101,7 +102,7 @@ h = pk.tile_map_gemm(x, a.t(), out_dtype=a.dtype) # bf16 x에서 바로 fp32 결
 - [examples/lora_linear.py](examples/lora_linear.py): LoRA 선형층. 기본 연산과 비트와 시간을 비교
 - [examples/lokr_linear.py](examples/lokr_linear.py): LoKr 어댑터 항. CPU fp64와 비교
 
-16, 1, 19번에는 `mode`가 있습니다.
+`tile_map_gemm`, `sum_gemm`, `multi_gemm`에는 `mode`가 있습니다.
 
 | `mode` | 동작 |
 |---|---|

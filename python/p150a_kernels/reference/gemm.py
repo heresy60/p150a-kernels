@@ -1,4 +1,4 @@
-"""PyTorch operations with the same meaning as kernels 16, 1 and 19. What mode="reference" runs and auto compares against."""
+"""PyTorch operations with the same meaning as tile_map_gemm, sum_gemm and multi_gemm. What mode="reference" runs and auto compares against."""
 import torch
 
 

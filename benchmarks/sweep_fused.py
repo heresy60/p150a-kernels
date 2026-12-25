@@ -1,4 +1,4 @@
-"""Sweep of the kernel 13 layouts (group rows, slice height, supply mode). FACTOR=16 python sweep_fused.py TOKENS (default factor 8)"""
+"""Sweep of the lokr_fused layouts (group rows, slice height, supply mode). FACTOR=16 python sweep_fused.py TOKENS (default factor 8)"""
 import os, sys, time
 os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "15")
 R_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."); sys.path.insert(0, R_ + "/python")

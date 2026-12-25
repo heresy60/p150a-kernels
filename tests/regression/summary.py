@@ -1,6 +1,6 @@
 """Turns a folder of regression runs (A1, A2, B1 ...) into tables: summary.py <folder> <baseline run> <runs to compare...>
 
-Files it writes (features 27 and 28 use the same format):
+Files it writes (precision-audit and bench matrix use the same format):
   coverage.jsonl  what really ran: dedicated programs with call counts, reasons for using the stock version
   numerics.jsonl  bit comparison: number of tensors, number of differences, first difference, error against the CPU reference
   timings.csv     raw samples of step and generation times (dropped samples with the reason)

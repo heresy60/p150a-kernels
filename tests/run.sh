@@ -11,7 +11,7 @@ if [ "$1" = cpu ]; then
 [ "$1" = card ] || { echo "cpu | card"; exit 2; }
 export PYTHONPATH=$R/python P150A_LOKR_FILE=$(realpath -m $L)/lokr_sizes.json; M=${P150A_DISPATCH:-plain}
 one() { local n=$1 t=$2; shift 2; tools/card_run.sh $M $t $L/$n.log "$@"; judge $n $?; }
-one gemm 90 tests/card/card_gemm.py 16,1,19
+one gemm 90 tests/card/card_gemm.py
 one fused 90 tests/card/card_fused.py 1088
 one lokr_add 120 tests/card/card_lokr_add.py 32,1120
 FACTOR=16 one fused_f16 90 tests/card/card_fused.py 1088

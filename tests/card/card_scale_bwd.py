@@ -1,4 +1,4 @@
-"""23e scale_bwd against the stock backward of h + a * z and a * z + b: bits and time. python card_scale_bwd.py [steps]"""
+"""scale_bwd against the stock backward of h + a * z and a * z + b: bits and time. python card_scale_bwd.py [steps]"""
 import os
 import sys
 import time

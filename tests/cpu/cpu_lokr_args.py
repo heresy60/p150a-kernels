@@ -1,5 +1,5 @@
 """Does the backward of LoKrTile return as many values as it received when called with different argument counts (no card, stand-ins with the right shapes)? python cpu_lokr_args.py
-When kernel 21 added an argument (base), the backward of callers without it broke once (2026-12-23)."""
+When the base output was added as an argument (base), the backward of callers without it broke once (2026-12-23)."""
 import os
 import sys
 

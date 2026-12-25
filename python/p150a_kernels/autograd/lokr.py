@@ -1,4 +1,4 @@
-"""Forward and backward of the LoKr adapter term (kernels 3, 13, 21). The base linear layer is computed outside. Kernel 21 takes its output and returns the sum."""
+"""Forward and backward of the LoKr adapter term. The base linear layer is computed outside; with `base` the kernel takes its output and returns the sum."""
 import torch
 
 from ..backends import registry
@@ -11,7 +11,7 @@ class LoKrTile(torch.autograd.Function):
     """Adapter term of y = kron(w1, w2) x. x [.., T, Q*S], w1 [P, Q] fp32, w2t [S, R] fp32 (may be a transposed view) -> [.., T, P*R] in the dtype of x.
     first=True mixes w1 on the input side first (the stock order when S < R). Forward and dX are bit-identical to the stock version; dW1 and dW2
     differ only in how the sum over tokens is grouped. Which blocks and which of the kernels a size uses is decided in lokr_sizes.py; a size that does not pass there raises Unsupported.
-    Kernel 13 is mcast=True. Kernel 21 is base (the base output): returns base + adapter term.
+    mcast=True computes dX and dW2 in one program (lokr_fused). With base (the base output) it returns base + adapter term.
     drop_z=True is for the first forward of a checkpoint: its saved tensors are thrown away and recomputed, so the intermediate Z is not written and a placeholder of the same shape is saved."""
 
     @staticmethod
@@ -21,7 +21,7 @@ class LoKrTile(torch.autograd.Function):
             raise ValueError(f"K {x.shape[-1]} != Q {q} * S {s}")
         way = lokr_sizes.plan(w1, w2t, x)
         kb, shape = way.kb, (*x.shape[:-1], p * r)
-        base, late = (base, None) if way.add else (None, base)  # late: for this size a separate addition is faster than kernel 21 (same bits)
+        base, late = (base, None) if way.add else (None, base)  # late: for this size a separate addition is faster than adding inside the kernel (same bits)
         keep = ctx.needs_input_grad[1] or (first and ctx.needs_input_grad[2])
         if first:
             z = mix(x, w1)
@@ -140,7 +140,7 @@ def _rows(v, n):
 
 
 def adds(layer):
-    """Can kernel 21 serve this layer? If a separate output permutation remains (K), the last step is the permutation and nothing can be added inside it."""
+    """Can the base output be added inside the kernel for this layer? If a separate output permutation remains (K), the last step is the permutation and nothing can be added inside it."""
     return layer.reorder is None or layer.rows is not None
 
 
@@ -152,7 +152,7 @@ def _args(layer, x, mcast):
 
 def forward_lokr(layer, x, mcast=False, base=None, *, weight=None, drop_z=False, permute=False):
     """Adapter term of one LoKr layer. layer is a module with factor("w1"), factor("w2"), up_l, up_m, tile_mask, reorder, inverse, rows, rows_inverse (see examples/). As in the stock version the output permutation is applied to the rows of w2 when it is the same for every slice,
-    otherwise to the output. With base (kernel 21) it returns base + adapter term instead of the adapter term.
+    otherwise to the output. With base it returns base + adapter term instead of the adapter term.
     weight: the frozen base weight [N, K] instead of base; the layer then covers the base product too (LoKrLinear). drop_z: see LoKrTile. permute: output permutation as a matrix product (layers with a remaining permutation then accept base too)."""
     if (weight is not None or base is not None and not permute) and not adds(layer):
         raise Unsupported("the output permutation is the last step")

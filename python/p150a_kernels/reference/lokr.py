@@ -1,4 +1,4 @@
-"""PyTorch operations with the same meaning as kernels 3 and 13, and the float64 reference. y = scale * kron(w1, w2) x, x [T, Q*S], w1 [P, Q], w2 [R, S]."""
+"""PyTorch operations with the same meaning as the LoKr kernels, and the float64 reference. y = scale * kron(w1, w2) x, x [T, Q*S], w1 [P, Q], w2 [R, S]."""
 import torch
 
 

@@ -1,4 +1,4 @@
-"""Do kernels 3, 13, 5 and the common API refuse invalid input before it reaches the card?"""
+"""Do the LoKr and LoRA kernels and the common API refuse invalid input before it reaches the card?"""
 import os, sys
 os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "20"); os.environ["KTT_GEMM"] = "1"
 R_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."); sys.path.insert(0, R_ + "/python")

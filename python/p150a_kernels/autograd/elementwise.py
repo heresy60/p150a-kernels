@@ -1,4 +1,4 @@
-"""Gradients for silu_bwd and kernel 23."""
+"""Gradients of the element-wise kernels."""
 import torch
 from torch.nn import functional as F
 
@@ -7,7 +7,7 @@ from ..ops import elementwise as ops
 
 
 def _scale_bwd(d, z, a, shift):
-    """23e, or None if this shape has to run the stock steps."""
+    """scale_bwd, or None if this shape has to run the stock steps."""
     try:
         return ops.scale_bwd(d, z, a, shift)
     except Unsupported:
@@ -57,7 +57,7 @@ class SwiGLUForward(torch.autograd.Function):
 
 
 class Gate(torch.autograd.Function):
-    """23b: y * sigmoid(z). The stock version saves y and sigmoid(z), this one y and z (same size). The backward rebuilds sigmoid(z)."""
+    """y * sigmoid(z). The stock version saves y and sigmoid(z), this one y and z (same size). The backward rebuilds sigmoid(z)."""
 
     @staticmethod
     def forward(ctx, y, z):
@@ -71,8 +71,8 @@ class Gate(torch.autograd.Function):
 
 
 class GatedAdd(torch.autograd.Function):
-    """23a: h + g * z. The forward is one program. What is saved, its order and the backward steps match the stock version (autograd of the product and the sum).
-    Because even the order matches, either the forward or the recomputation of a checkpoint may use this alone. bwd=True runs the backward as one program too (23e, same bits)."""
+    """h + g * z. The forward is one program. What is saved, its order and the backward steps match the stock version (autograd of the product and the sum).
+    Because even the order matches, either the forward or the recomputation of a checkpoint may use this alone. bwd=True runs the backward as one program too (scale_bwd, same bits)."""
 
     @staticmethod
     def forward(ctx, h, g, z, bwd=False):
@@ -91,7 +91,7 @@ class GatedAdd(torch.autograd.Function):
 
 
 class Modulate(torch.autograd.Function):
-    """23d: a * n + b. The forward is one program. What is saved, its order and the backward steps match the stock version. bwd=True runs the backward as one program too (23e, same bits)."""
+    """a * n + b. The forward is one program. What is saved, its order and the backward steps match the stock version. bwd=True runs the backward as one program too (scale_bwd, same bits)."""
 
     @staticmethod
     def forward(ctx, a, n, b, bwd=False):

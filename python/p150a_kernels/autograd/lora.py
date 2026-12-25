@@ -1,4 +1,4 @@
-"""Two ways to add the LoRA up projection to the base output with their backward (kernels 1, 5), the down projection (29), and both joined into one layer that also returns the summed dX."""
+"""Two ways to add the LoRA up projection to the base output with their backward, the down projection, and both joined into one layer that also returns the summed dX."""
 import torch
 
 from ..backends import registry
@@ -22,7 +22,7 @@ class UpAdd(torch.autograd.Function):
 
 
 class Down(torch.autograd.Function):
-    """Kernel 29: F.linear(x.to(fp32), A). Keeps the bf16 x for the backward instead of an fp32 copy. wide: see ops.lora.lora_down."""
+    """F.linear(x.to(fp32), A). Keeps the bf16 x for the backward instead of an fp32 copy. wide: see ops.lora.lora_down."""
 
     @staticmethod
     def forward(ctx, x, a, wide=False):
@@ -36,7 +36,7 @@ class Down(torch.autograd.Function):
 
 
 class SumUp(torch.autograd.Function):
-    """Kernel 1: x W + h B^T (base output rounded to bf16 + fp32 adapter output, rounded at the same places as the stock AddCast). W is frozen."""
+    """x W + h B^T (base output rounded to bf16 + fp32 adapter output, rounded at the same places as the stock AddCast). W is frozen."""
 
     @staticmethod
     def forward(ctx, x, h, b, weight, kb, five):
@@ -57,7 +57,7 @@ class SumUp(torch.autograd.Function):
 
 
 def _up_bwd(g, h, b, five):
-    """(dH, dB) of the up projection. Kernel 5 if five, otherwise the stock operations."""
+    """(dH, dB) of the up projection. lora_up_bwd if five, otherwise the stock operations."""
     if five:
         dh, db = lora_up_bwd(g, h, b.t())
         return dh, db.t()
@@ -66,7 +66,7 @@ def _up_bwd(g, h, b, five):
 
 
 class SumUpDown(torch.autograd.Function):
-    """Kernels 29 and 1 as one layer: x W + (x A^T) B^T. The backward adds the base dX and the adapter dX in one program (ops.lora.lora_dx).
+    """Down and SumUp as one layer: x W + (x A^T) B^T. The backward adds the base dX and the adapter dX in one program (ops.lora.lora_dx).
     Use it when only this layer reads x. If several layers read the same x, autograd adds in a different order and the last digits change. W is frozen."""
 
     @staticmethod

@@ -1,4 +1,4 @@
-// Kernel 13: in the LoKr backward, U = A^T G travels through L1 and the NoC and serves both dX = U B and dB = U^T X. A group = gr consecutive rows of the grid.
+// lokr_fused: in the LoKr backward, U = A^T G travels through L1 and the NoC and serves both dX = U B and dB = U^T X. A group = gr consecutive rows of the grid.
 #include "p150a/program.hpp"
 
 #include <sstream>
@@ -25,7 +25,7 @@ namespace p150a {
             const uint32_t want_gr = r.u(), want_qh = r.u();
             const int64_t supply = r.next();
             if (!f.t || !f.p || !f.q || !f.rt || !f.st || f.p > 16 || f.q > 16) fail("shapes do not match");
-            // For dX to match kernel 3 to the bit there may be at most two R blocks (one carried over); this kernel always carries over, so the order is always the same
+            // For dX to match the separate programs to the bit there may be at most two R blocks (one carried over); this kernel always carries over, so the order is always the same
             f.kb = f.rt <= 12 ? f.rt : 12;
             if (f.rt % f.kb) fail("the R tile count does not divide into blocks");
             for (f.sc = 4; f.kb % f.sc; --f.sc) {}
@@ -56,7 +56,7 @@ namespace p150a {
                         }
                     }
                     if (!ok) continue;
-                    // Cycles of this layout. The constants are fitted to 522 measured layouts of factor 4, 8 and 16 (RESULTS.md, "layout choice of kernel 13"). They only rank layouts and are not times of single steps.
+                    // Cycles of this layout. The constants are fitted to 522 measured layouts of factor 4, 8 and 16 (benchmarks/sweep_fused.py). They only rank layouts and are not times of single steps.
                     // Whether idle cores should supply (supply 1) is hard to predict from this, so autograd/lokr_sizes.py times both
                     const double slices = f.q / qh, chunks = double(v.each) * slices * (f.rt / v.kb), made = 19.0 * qh * v.kb * f.p;
                     const double eat = 8.0 * (2 * qh + 1) * v.kb * v.w + 2.2 * qh * (f.w2t ? v.w : v.kb) + 330, send = 510.0 * qh * v.kb + 1100;

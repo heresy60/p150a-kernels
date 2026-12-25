@@ -1,4 +1,4 @@
-// 23e scale_bwd: backward of h + a * z and a * z + b, where a and b are [1, C] vectors used for every row. In one program: d * a, sum over the rows of d * z, and (for b) sum over the rows of d.
+// scale_bwd: backward of h + a * z and a * z + b, where a and b are [1, C] vectors used for every row. In one program: d * a, sum over the rows of d * z, and (for b) sum over the rows of d.
 // The stock sum adds a whole column of tiles on one core from top to bottom, so here one core also takes whole columns and the sums have the same bits.
 #include "p150a/program.hpp"
 

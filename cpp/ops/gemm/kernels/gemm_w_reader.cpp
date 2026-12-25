@@ -15,7 +15,7 @@ namespace {
 
 // Common: P Q, w1 address, transpose (P 0 = none; the top core builds the kron(w1, I32) tiles and hands them out once at the start), nt bn nbh nbw nseg nsplit w_nk, addend address (0 = none) bm sh sw, per split (nt start), per segment (kt kb nk cb, address per split).
 // Core: n0, multicast rectangle 4 + receiver count, sender x y, m0 m_end n_end (used only for the addition).
-// The addend (kernel 21): each core puts only the tiles at its own output position into CB 26, in the order the output is produced (subblock order).
+// The addend (the base output of LoKr): each core puts only the tiles at its own output position into CB 26, in the order the output is produced (subblock order).
 void kernel_main() {
     uint32_t at = 0;
     const auto next = [&] { return get_common_arg_val<uint32_t>(at++); };

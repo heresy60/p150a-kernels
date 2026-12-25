@@ -1,4 +1,4 @@
-// Host side of the GEMM engine shared by kernels 16, 1, 19 and LoKr (3, 21): configuration checks, plan (grid, blocks, L1), multicast layout, arguments.
+// Host side of the GEMM engine shared by tile_map_gemm, sum_gemm, multi_gemm and LoKr: configuration checks, plan (grid, blocks, L1), multicast layout, arguments.
 // The planning rules follow Kohaku-TT ktt_gemm/program.cpp (Apache-2.0). Without an explicit kb the same shape gets the same kb, so the values match too.
 #include "p150a/program.hpp"
 
@@ -21,7 +21,7 @@ namespace p150a {
             std::vector<Segment> segs;
             std::vector<std::pair<uint32_t, uint32_t>> bytes;  // tile bytes of X and W for each segment
             uint32_t mix_p = 0, mix_q = 0, save = 0, flip = 0;  // left mix after the product (LoKr), saving Z
-            uint32_t add = 0;  // kernel 21: adds a bf16 tensor of the output shape at the end
+            uint32_t add = 0;  // adds a bf16 tensor of the output shape at the end
             uint32_t rows_out(uint32_t bm) const { return mix_p ? bm / mix_q * mix_p : bm; }  // output rows produced by a block of bm rows
             uint32_t nt() const {
                 uint32_t n = 0;

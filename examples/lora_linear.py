@@ -29,7 +29,7 @@ class LoRALinear(torch.nn.Module):
         # Compares bits with the stock operations once per shape and is used only if a matching layout exists.
         shape = (x.numel() // x.shape[-1], *self.weight.shape)
         with torch.no_grad():
-            kb = auto.pick("1", shape, lambda: addcast.add(F.linear(x, self.weight), F.linear(h, self.B)), lambda k: summed(x, h, self.B, self.weight, k))
+            kb = auto.pick("sum_gemm", shape, lambda: addcast.add(F.linear(x, self.weight), F.linear(h, self.B)), lambda k: summed(x, h, self.B, self.weight, k))
         if kb is None:
             return addcast.AddCast.apply(F.linear(x, self.weight), F.linear(h, self.B))
         return SumUp.apply(x, h, self.B, self.weight, kb, True)

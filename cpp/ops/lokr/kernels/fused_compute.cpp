@@ -1,4 +1,4 @@
-// Compute kernel of 13. Slice order: token group t, Q half, R block. dX is one accumulation in R order (the value of the previous block is reloaded into Dst), so it is bit-identical to kernel 3.
+// Compute kernel of lokr_fused. Slice order: token group t, Q half, R block. dX is one accumulation in R order (the value of the previous block is reloaded into Dst), so it is bit-identical to the separate programs.
 #include <cstdint>
 
 #include "api/compute/compute_kernel_hw_startup.h"

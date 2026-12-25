@@ -12,28 +12,33 @@ This page has the times of the kernels themselves, which depend on the layer siz
 
 4160 tokens, ms per call.
 
-| No. | Operation | Before | After | Change |
+| Kernel | Operation | Before | After | Change |
 |---|---|---:|---:|---:|
-| 16 | x @ W, head merge + 6144 -> 6144 | 1.628 | 1.398 | -14.1% |
-| 1 | base + LoRA up, 6144 -> 6144 | 2.237 | 1.725 | -22.9% |
-| 19 | two outputs, 6144 -> 1536 + 1536 | 1.119 | 0.775 | -30.8% |
-| 3 + 13 | LoKr forward + backward, 6144 -> 6144 | 10.941 | 2.685 | -75.5% |
-| 3 + 13 | LoKr forward + backward, 6144 -> 1536 | 6.816 | 1.107 | -83.8% |
-| 3 | LoKr forward + backward, 6144 -> 16384 | 14.589 | 5.655 | -61.2% |
-| 3 | LoKr forward + backward, 16384 -> 6144 | 14.215 | 5.082 | -64.2% |
-| 5 | LoRA up backward (dH, dB), N 6144 | 1.330 | 0.300 | -77.4% |
-| 5 | LoRA up backward (dH, dB), N 16384 | 3.482 | 0.488 | -86.0% |
-| 29 | LoRA down forward + backward, 6144 -> 32 | 1.870 | 0.700 | -62.6% |
-| 29 | LoRA down forward + backward, 16384 -> 32 | 5.010 | 2.060 | -58.9% |
-| 21 | LoKr + base output, 768 x 2048 factor | 2.365 | 1.598 | -32.4% |
-| silu | SiLU backward, width 16384 | 5.832 | 1.585 | -72.8% |
-| 23a | h + g \* z | 0.691 | 0.445 | -35.6% |
-| 23b | y \* sigmoid(z), backward | 1.892 | 0.728 | -61.5% |
-| 23c | silu(u) \* v, forward | 1.592 | 1.032 | -35.2% |
-| 23c | silu(u) \* v, backward | 8.308 | 2.137 | -74.3% |
-| 23d | a \* n + b | 0.734 | 0.377 | -48.6% |
-| 23e | backward of h + g \* z | 0.852 | 0.520 | -39.0% |
-| 23e | backward of a \* n + b | 0.980 | 0.523 | -46.6% |
+| `tile_map_gemm` | x @ W, head merge + 6144 -> 6144 | 1.628 | 1.398 | -14.1% |
+| `sum_gemm` | base + LoRA up, 6144 -> 6144 | 2.237 | 1.725 | -22.9% |
+| `multi_gemm` | two outputs, 6144 -> 1536 + 1536 | 1.119 | 0.775 | -30.8% |
+| `lora_up_bwd` | LoRA up backward (dH, dB), N 6144 | 1.330 | 0.300 | -77.4% |
+| `lora_up_bwd` | LoRA up backward (dH, dB), N 16384 | 3.482 | 0.488 | -86.0% |
+| `Down` | LoRA down forward + backward, 6144 -> 32 | 1.870 | 0.700 | -62.6% |
+| `Down` | LoRA down forward + backward, 16384 -> 32 | 5.010 | 2.060 | -58.9% |
+| `LoKrTile`, `mcast=True` | LoKr forward + backward, 6144 -> 6144 | 10.941 | 2.685 | -75.5% |
+| `LoKrTile`, `mcast=True` | LoKr forward + backward, 6144 -> 1536 | 6.816 | 1.107 | -83.8% |
+| `LoKrTile` | LoKr forward + backward, 6144 -> 16384 | 14.589 | 5.655 | -61.2% |
+| `LoKrTile` | LoKr forward + backward, 16384 -> 6144 | 14.215 | 5.082 | -64.2% |
+| `LoKrTile`, `base=` | LoKr + base output, 768 x 2048 factor | 2.365 | 1.598 | -32.4% |
+| `silu_bwd` | SiLU backward, width 16384 | 5.832 | 1.585 | -72.8% |
+| `gated_add` | h + g \* z | 0.691 | 0.445 | -35.6% |
+| `gate_bwd` | y \* sigmoid(z), backward | 1.892 | 0.728 | -61.5% |
+| `swiglu` | silu(u) \* v, forward | 1.592 | 1.032 | -35.2% |
+| `swiglu_bwd` | silu(u) \* v, backward | 8.308 | 2.137 | -74.3% |
+| `modulate` | a \* n + b | 0.734 | 0.377 | -48.6% |
+| `scale_bwd` | backward of h + g \* z | 0.852 | 0.520 | -39.0% |
+| `scale_bwd` | backward of a \* n + b | 0.980 | 0.523 | -46.6% |
+| `retile.stack` | stack 6144 as 8 slices, bf16 -> fp32 | 1.438 | 0.398 | -72.3% |
+| `retile.unstack` | unstack 8 slices, fp32 -> bf16 | 1.393 | 0.352 | -74.7% |
+| `addcast.add` | bf16 + fp32, width 6144 | 0.689 | 0.474 | -31.2% |
+| `addcast.add` | bf16 + fp32, width 16384 | 1.806 | 1.227 | -32.1% |
+| `rotate.rotate` | rotary embedding, 48 heads x 128 | 3.942 | 0.738 | -81.3% |
 
 Small inputs (around 100 tokens) can be slower than the stock operations.
 

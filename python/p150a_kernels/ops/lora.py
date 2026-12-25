@@ -1,4 +1,4 @@
-"""Kernel 5, backward of the LoRA up projection (reads each dY tile once and returns dH and dB together), and kernel 29, the LoRA down projection (no fp32 copy of the bf16 x)."""
+"""Backward of the LoRA up projection (reads each dY tile once and returns dH and dB together), and the LoRA down projection (no fp32 copy of the bf16 x)."""
 import torch
 
 from ..config import Unsupported
@@ -39,7 +39,7 @@ def lora_up_bwd_separate(g, h, b_rn, *, kb=0):
 
 
 def _kbs(k):
-    """K accumulation blocks (tiles) that kernel 29 tries. Chosen once per shape and grid by comparing bits with the stock version. For a short K (dA at 1088 tokens) the stock version accumulates in one or two blocks."""
+    """K accumulation blocks (tiles) that lora_down tries. Chosen once per shape and grid by comparing bits with the stock version. For a short K (dA at 1088 tokens) the stock version accumulates in one or two blocks."""
     return 2, 4, 1, 8, 16, -(-k // 64), k // 32
 
 
@@ -49,14 +49,14 @@ def _down(x, a, wide):
     gx, gy = core.grid_key()[:2] if wide else (0, 0)
     spread = wide and core.rows(x.shape) >= gx * gy
     go = lambda k: gemm.tile_map_gemm(x, a.t(), out_dtype=a.dtype, kb=k, **({"one_d": 1} if spread else {}))
-    kb = auto.pick("29 all cores" if spread else "29", (x.numel() // x.shape[-1], *a.shape), lambda: torch.nn.functional.linear(x.to(a.dtype), a), go, _kbs(x.shape[-1]))
+    kb = auto.pick("lora_down all cores" if spread else "lora_down", (x.numel() // x.shape[-1], *a.shape), lambda: torch.nn.functional.linear(x.to(a.dtype), a), go, _kbs(x.shape[-1]))
     if kb is None:
         raise Unsupported("no bit-identical layout")
     return go, kb
 
 
 def lora_down(x, a, wide=False):
-    """Kernel 29: F.linear(x.to(fp32), A). x bf16 [.., M, K], A fp32 [r, K] -> fp32 [.., M, r]. Raises Unsupported if no bit-identical layout exists.
+    """F.linear(x.to(fp32), A). x bf16 [.., M, K], A fp32 [r, K] -> fp32 [.., M, r]. Raises Unsupported if no bit-identical layout exists.
     wide: the output is so narrow that the automatic layout uses a single line of cores. With at least as many tile rows as cores, the rows are spread over all cores (for shorter inputs handing out the data costs more)."""
     go, kb = _down(x, a, wide)
     return go(kb)
@@ -90,7 +90,7 @@ def lora_down_bwd(g, x, a, need=(True, True)):
 
 
 def lora_dx(g, dh, x, a, weight):
-    """dX of base and adapter in one step: bf16(g @ weight) + bf16(dh @ A). Not a new kernel but kernel 1 (sum_gemm).
+    """dX of base and adapter in one step: bf16(g @ weight) + bf16(dh @ A). Not a new kernel but sum_gemm.
     Uses only K accumulation blocks that are bit-identical to the stock version (two separate products, then a sum); without one it computes in the stock order."""
     second = (1,) if a.shape[0] <= 32 else (2, 1, 4)
     tries = [(k, j) for k in (4, 16, 8, 2, 1, 12, 6, 3) for j in second]
@@ -99,7 +99,7 @@ def lora_dx(g, dh, x, a, weight):
     ours = lambda g, dh, i: gemm.sum_gemm([(g, weight), (dh, side)], out_dtype=x.dtype, rounds=[x.dtype] * 2, kbs=list(tries[i]))
     box = []
 
-    def draw():  # random values for the same reason as in kernel 29 (dh is all zero in the first step)
+    def draw():  # random values for the same reason as in lora_down (dh is all zero in the first step)
         if not box:
             gen = torch.Generator().manual_seed(30)
             box.extend(torch.randn(t.shape, generator=gen).to(t.dtype).to(t.device) for t in (g, dh))

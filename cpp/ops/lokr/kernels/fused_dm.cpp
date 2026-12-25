@@ -1,4 +1,4 @@
-// Data movement of 13. An owner inside the group builds each slice of U = kron(A, I)^T G and sends it to everyone over the NoC; each core uses it for both dX and dB and drops it (U never reaches DRAM).
+// Data movement of lokr_fused. An owner inside the group builds each slice of U = kron(A, I)^T G and sends it to everyone over the NoC; each core uses it for both dX and dB and drops it (U never reaches DRAM).
 // READER (RISCV_1): reads the B slices, the G of the U slices this core builds, and the X slices in exactly the order of the compute kernel, and at the end sends the dB partials to their owners.
 // The other side (RISCV_0): sends and receives the U slices by multicast, writes dX, gathers and writes dB.
 #include <stdint.h>

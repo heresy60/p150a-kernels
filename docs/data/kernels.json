@@ -4,124 +4,154 @@
  "cores": 110,
  "rows": [
   {
-   "kernel": "16",
+   "kernel": "tile_map_gemm",
    "operation": "x @ W, head merge + 6144 -> 6144",
    "before": 1.6284,
    "after": 1.3983
   },
   {
-   "kernel": "1",
+   "kernel": "sum_gemm",
    "operation": "base + LoRA up, 6144 -> 6144",
    "before": 2.2369,
    "after": 1.7247
   },
   {
-   "kernel": "19",
+   "kernel": "multi_gemm",
    "operation": "two outputs, 6144 -> 1536 + 1536",
    "before": 1.1195,
    "after": 0.7749
   },
   {
-   "kernel": "3 + 13",
-   "operation": "LoKr forward + backward, 6144 -> 6144",
-   "before": 10.9407,
-   "after": 2.6852
-  },
-  {
-   "kernel": "3 + 13",
-   "operation": "LoKr forward + backward, 6144 -> 1536",
-   "before": 6.8162,
-   "after": 1.107
-  },
-  {
-   "kernel": "3",
-   "operation": "LoKr forward + backward, 6144 -> 16384",
-   "before": 14.5892,
-   "after": 5.6554
-  },
-  {
-   "kernel": "3",
-   "operation": "LoKr forward + backward, 16384 -> 6144",
-   "before": 14.2148,
-   "after": 5.0818
-  },
-  {
-   "kernel": "5",
+   "kernel": "lora_up_bwd",
    "operation": "LoRA up backward (dH, dB), N 6144",
    "before": 1.33,
    "after": 0.3003
   },
   {
-   "kernel": "5",
+   "kernel": "lora_up_bwd",
    "operation": "LoRA up backward (dH, dB), N 16384",
    "before": 3.4819,
    "after": 0.4876
   },
   {
-   "kernel": "29",
+   "kernel": "Down",
    "operation": "LoRA down forward + backward, 6144 -> 32",
    "before": 1.87,
    "after": 0.7
   },
   {
-   "kernel": "29",
+   "kernel": "Down",
    "operation": "LoRA down forward + backward, 16384 -> 32",
    "before": 5.01,
    "after": 2.06
   },
   {
-   "kernel": "21",
+   "kernel": "LoKrTile, mcast=True",
+   "operation": "LoKr forward + backward, 6144 -> 6144",
+   "before": 10.9407,
+   "after": 2.6852
+  },
+  {
+   "kernel": "LoKrTile, mcast=True",
+   "operation": "LoKr forward + backward, 6144 -> 1536",
+   "before": 6.8162,
+   "after": 1.107
+  },
+  {
+   "kernel": "LoKrTile",
+   "operation": "LoKr forward + backward, 6144 -> 16384",
+   "before": 14.5892,
+   "after": 5.6554
+  },
+  {
+   "kernel": "LoKrTile",
+   "operation": "LoKr forward + backward, 16384 -> 6144",
+   "before": 14.2148,
+   "after": 5.0818
+  },
+  {
+   "kernel": "LoKrTile, base=",
    "operation": "LoKr + base output, 768 x 2048 factor",
    "before": 2.365,
    "after": 1.598
   },
   {
-   "kernel": "silu",
+   "kernel": "silu_bwd",
    "operation": "SiLU backward, width 16384",
    "before": 5.832,
    "after": 1.585
   },
   {
-   "kernel": "23a",
+   "kernel": "gated_add",
    "operation": "h + g * z",
    "before": 0.691,
    "after": 0.445
   },
   {
-   "kernel": "23b",
+   "kernel": "gate_bwd",
    "operation": "y * sigmoid(z), backward",
    "before": 1.892,
    "after": 0.728
   },
   {
-   "kernel": "23c",
+   "kernel": "swiglu",
    "operation": "silu(u) * v, forward",
    "before": 1.592,
    "after": 1.032
   },
   {
-   "kernel": "23c",
+   "kernel": "swiglu_bwd",
    "operation": "silu(u) * v, backward",
    "before": 8.308,
    "after": 2.137
   },
   {
-   "kernel": "23d",
+   "kernel": "modulate",
    "operation": "a * n + b",
    "before": 0.734,
    "after": 0.377
   },
   {
-   "kernel": "23e",
+   "kernel": "scale_bwd",
    "operation": "backward of h + g * z",
    "before": 0.852,
    "after": 0.52
   },
   {
-   "kernel": "23e",
+   "kernel": "scale_bwd",
    "operation": "backward of a * n + b",
    "before": 0.98,
    "after": 0.523
+  },
+  {
+   "kernel": "retile.stack",
+   "operation": "stack 6144 as 8 slices, bf16 -> fp32",
+   "before": 1.4385,
+   "after": 0.3982
+  },
+  {
+   "kernel": "retile.unstack",
+   "operation": "unstack 8 slices, fp32 -> bf16",
+   "before": 1.3927,
+   "after": 0.3525
+  },
+  {
+   "kernel": "addcast.add",
+   "operation": "bf16 + fp32, width 6144",
+   "before": 0.6889,
+   "after": 0.4738
+  },
+  {
+   "kernel": "addcast.add",
+   "operation": "bf16 + fp32, width 16384",
+   "before": 1.8065,
+   "after": 1.2274
+  },
+  {
+   "kernel": "rotate.rotate",
+   "operation": "rotary embedding, 48 heads x 128",
+   "before": 3.9424,
+   "after": 0.7377
   }
  ]
 }

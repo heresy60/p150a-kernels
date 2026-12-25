@@ -1,4 +1,4 @@
-// Compute kernel of 5. With one dY block [bm, pn] held in the CB, it runs dH += dY B^T (dY in SrcB) and dB += H^T dY (dY in SrcA) back to back.
+// Compute kernel of lora_bwd. With one dY block [bm, pn] held in the CB, it runs dH += dY B^T (dY in SrcB) and dB += H^T dY (dY in SrcA) back to back.
 #include <cstdint>
 
 #include "api/compute/compute_kernel_hw_startup.h"

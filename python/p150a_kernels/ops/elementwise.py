@@ -1,4 +1,4 @@
-"""silu_bwd and kernel 23 (residual, attention gate, SwiGLU, modulation). bf16 only. Steps that the stock version runs as several programs run in one program, and every step still rounds as before."""
+"""Element-wise kernels: SiLU backward, residual, attention gate, SwiGLU, modulation. bf16 only. Steps that the stock version runs as several programs run in one program, and every step still rounds as before."""
 import torch
 
 from ..config import Unsupported
@@ -50,7 +50,7 @@ def swiglu_bwd(g, u, v, need=(True, True), *, way=None, block=0):
 
 
 def gate(y, z, *, way=None, block=0):
-    """23b: y * sigmoid(z)"""
+    """y * sigmoid(z)"""
     return _run(GATE, [y, z], 1, way, block)[0]
 
 
@@ -60,12 +60,12 @@ def gate_bwd(g, y, z, need=(True, True), *, way=None, block=0):
 
 
 def gated_add(h, g, z, *, way=None, block=0):
-    """23a: h + g * z. g is (1, .., 1, C)."""
+    """h + g * z. g is (1, .., 1, C)."""
     return _run(GATED_ADD, [h, z], 1, way, block, [g])[0]
 
 
 def modulate(n, a, b, *, way=None, block=0):
-    """23d: a * n + b. a and b are (1, .., 1, C). The caller has already added the 1 of (1 + scale) and passes it as a."""
+    """a * n + b. a and b are (1, .., 1, C). The caller has already added the 1 of (1 + scale) and passes it as a."""
     if n.dim() < 2 or n.shape[-2] % 32:
         raise Unsupported("rows are not a multiple of 32")  # adding b makes the unused rows of a tile non-zero
     if core.rows(n.shape) * core.tiles(n.shape[-1]) < ROW_ADD_TILES:
@@ -74,7 +74,7 @@ def modulate(n, a, b, *, way=None, block=0):
 
 
 def scale_bwd(d, z, a, shift=False, *, step=0):
-    """23e: derivatives of h + a * z and a * z + b for a gradient d: (d * a, sum over the rows of d * z[, sum over the rows of d]). a is (1, .., 1, C) and the sums have its shape."""
+    """Derivatives of h + a * z and a * z + b for a gradient d: (d * a, sum over the rows of d * z[, sum over the rows of d]). a is (1, .., 1, C) and the sums have its shape."""
     if any(t.dtype != torch.bfloat16 or core.storage_format(t).startswith("bfp") for t in (d, z, a)):
         raise Unsupported("bf16 only")
     if d.dim() < 2 or not d.numel() or d.shape != z.shape or a.shape[-1:] != d.shape[-1:] or a.numel() != d.shape[-1]:

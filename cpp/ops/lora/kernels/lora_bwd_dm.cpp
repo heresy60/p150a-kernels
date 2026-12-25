@@ -1,4 +1,4 @@
-// Data movement of 5. Core (x, y) reads the dY tiles of token rows [m0, m0+pm) and N columns [n0, n0+pn) exactly once. The compute kernel builds the dH partials (gathered along the row) and
+// Data movement of lora_bwd. Core (x, y) reads the dY tiles of token rows [m0, m0+pm) and N columns [n0, n0+pn) exactly once. The compute kernel builds the dH partials (gathered along the row) and
 // the dB partials (gathered along the column) together, and a fixed owner core per output tile adds them in index order and writes. No partials in DRAM.
 #include <stdint.h>
 

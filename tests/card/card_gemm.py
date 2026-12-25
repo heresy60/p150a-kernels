@@ -1,4 +1,4 @@
-"""Card test of kernels 16, 1 and 19. Reference: the GEMM after really copying the same input (cat, permutation, head merge). Pass = bits of the valid elements match."""
+"""Card test of tile_map_gemm, sum_gemm and multi_gemm. Reference: the GEMM after really copying the same input (cat, permutation, head merge). Pass = bits of the valid elements match."""
 import json, os, sys
 os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "20"); os.environ["KTT_GEMM"] = "1"
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."); sys.path.insert(0, R + "/python")
@@ -20,7 +20,7 @@ def refuse(name, f, kind=(ValueError, RuntimeError)):
     try: f(); bad.append(name); print("not refused", name)
     except kind: pass
 one = lambda x, w, **k: pk.tile_map_gemm(x, w, **k)
-which = sys.argv[1].split(",") if len(sys.argv) > 1 else ["16", "1", "19"]
+which = sys.argv[1].split(",") if len(sys.argv) > 1 else ["tile_map_gemm", "sum_gemm", "multi_gemm"]
 e = torch.arange(64 * 64).reshape(64, 64).remainder(251).to(bf)
 check("position pattern HiFi4", one(tt(e), tt(torch.eye(64).to(bf)), fidelity="HiFi4"), e)
 for sub, ns in (((1, 3), 9), ((3, 1), 4), ((2, 2), 4), ((1, 1), 5)):  # running over the end of a buffer, for every subblock shape
@@ -28,7 +28,7 @@ for sub, ns in (((1, 3), 9), ((3, 1), 4), ((2, 2), 4), ((1, 1), 5)):  # running 
     a = one(x, w, kb=4, plan=pl, grid=(1, 1)); check(f"subblock {sub}", a, one(x, w, kb=4, plan=(1, 1, 6, ns, 1, 1), grid=(1, 1))); b = one(x, w2, kb=4)
     check(f"subblock {sub} sum", pk.sum_gemm([(x, w), (x, w2)], kbs=[4, 4], plan=pl, grid=(1, 1)), a + b)
     check(f"subblock {sub} sum fp32", pk.sum_gemm([(x, w), (x, w2)], kbs=[4, 4], rounds=[bf, f32], plan=pl, grid=(1, 1)), pk.sum_gemm([(x, w), (x, w2)], kbs=[4, 4], rounds=[bf, f32], plan=(2, 1, 3, ns, 1, 1), grid=(1, 1)))
-if "16" in which:
+if "tile_map_gemm" in which:
     for lead in ((2, 48), (1,), (31,), (32,), (33,), (63,), (64,), (65,), (3, 33), (352,)):
         xs = [r(*lead, k) for k in (64, 96, 32)]; w = r(192, 128); full = torch.cat(xs, -1)
         t = [tt(x) for x in xs]; W, F = tt(w), tt(full)
@@ -48,7 +48,7 @@ if "16" in which:
     refuse("K not aligned", lambda: one(tt(r(64, 40)), tt(r(40, 32)))); refuse("leading axis mismatch", lambda: pk.tile_map_gemm([a, tt(r(32, 64))], tt(r(128, 32)))); refuse("empty list", lambda: pk.tile_map_gemm([], w))
     refuse("CPU tensor", lambda: one(r(64, 64), r(64, 32)))
     for i in range(3): check(f"new address, new values {i}", one(tt(x := r(96, 96)), tt(w := r(96, 96))), tt(x) @ tt(w))
-if "1" in which:
+if "sum_gemm" in which:
     for ks in ((384,), (384, 256), (32, 384, 64), (64, 32, 96, 128)):
         for lead in ((2, 48), (33,), (352,)):
             xs, ws = [tt(r(*lead, k)) for k in ks], [tt(r(k, 160) * (1 if i == 0 else 1e-2)) for i, k in enumerate(ks)]
@@ -61,7 +61,7 @@ if "1" in which:
     check("1 bf16 + fp32 (adapter)", pk.sum_gemm([(x, w), (h, b)], out_dtype=bf, rounds=[bf, f32]), addcast.add(one(x, w), one(h, b)))
     check("1 cancellation", pk.sum_gemm([(x, w), (x, tt(-w.cpu()))]), torch.zeros(2, 64, 160, dtype=bf))
     refuse("1 N mismatch", lambda: pk.sum_gemm([(x, w), (x, tt(r(384, 32)))])); refuse("1 empty list", lambda: pk.sum_gemm([]))
-if "19" in which:
+if "multi_gemm" in which:
     for ns in ((96, 32, 64), (64, 96), (33, 1, 64, 95), (512, 32), (32,)):
         for lead in ((2, 48), (65,), (352,)):
             x, ws = tt(r(*lead, 128)), [tt(r(128, v)) for v in ns]

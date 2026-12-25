@@ -84,7 +84,7 @@ for t in sizes:
     same(f"{t} inverse permutation", lambda: x.index_select(-1, back), lambda: permute(x, back))
     same(f"{t} base + permutation", lambda: base + x.index_select(-1, fwd), lambda: permute(x, fwd, base))
     del x, base
-    # kernel 29 on all cores
+    # lora_down on all cores
     for k, r in ((16384, 32), (6144, 32), (6144, 64), (6144, 128)):
         x, a = rnd(1, t, k), rnd(r, k, k=0.01, dt=f32)
         same(f"{t} down projection {k}->{r}", lambda: lora_down(x, a), lambda: lora_down(x, a, True))

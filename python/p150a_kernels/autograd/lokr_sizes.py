@@ -1,9 +1,9 @@
-"""Decides how kernels 3, 13 and 21 run for each LoKr size, so that a new model needs no hand-written table.
+"""Decides how the LoKr kernels run for each size, so that a new model needs no hand-written table.
 
 The kernels see (w1 shape, w2 shape, how w2 is stored, tokens), not the model or the factor. The first time a size is met it is compared once on random values with the stock operations:
   - the K accumulation blocks (forward and dX) that give the same bits as the stock version; among those the fastest. The bits are compared in fp32, before the rounding to bf16,
     and on values of very different size (2^-12 to 2^12). With plain random values most sums need no rounding, so a wrong block can look identical on one set of values and not on the next,
-  - whether kernels 13 and 21 are faster than the separate programs for this size,
+  - whether the fused backward (lokr_fused) and adding the base output inside the kernel are faster than separate programs for this size,
   - the error of dW1 and dW2 against fp64, which may be at most LIMIT times that of the stock version. If the stock version only fits in pieces of the tokens, the kernels are run in the same pieces
     for this: the few values of dW1 change by 10% just from summing in other groups, which would hide or fake a difference. All tokens at once then only have to stay inside that scatter (loose()),
 If no block gives the same bits (for example because the stock block does not fit in L1 next to a large mix), y and dX are judged by the same error limit instead.
@@ -35,11 +35,11 @@ class Plan(NamedTuple):
     ours: bool  # False: use the stock operations
     kb: int = 0  # K accumulation block of the forward product
     kb_back: int = 0  # and of the dX product
-    fused: bool = False  # kernel 13 (only if the caller asked for it with mcast=True; layers with S < R never use it)
-    add: bool = True  # kernel 21 (only if the caller gave a base output)
+    fused: bool = False  # lokr_fused (only if the caller asked for it with mcast=True; layers with S < R never use it)
+    add: bool = True  # add the base output inside the kernel (only if the caller gave one)
     piece: int = 0  # tokens the stock version takes at once, 0 = all of them
     note: str = ""
-    supply: int = -1  # kernel 13: 1 = only cores without an S column build U, -1 = all cores take turns
+    supply: int = -1  # lokr_fused: 1 = only cores without an S column build U, -1 = all cores take turns
 
 
 PLANS = {}  # key -> Plan
@@ -71,7 +71,7 @@ def _find(w1, shape, turned, dtype, x):
     (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
     if (p, q) == (8, 8) and (s, r) in HAND:
         idle = x.device.type == "tt" and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
-        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r and (s <= 768 or t <= 2048), supply=1 if idle else -1)  # for long tokens with S 2048 kernel 13 takes as long as the separate programs
+        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r and (s <= 768 or t <= 2048), supply=1 if idle else -1)  # for long tokens with S 2048 lokr_fused takes as long as the separate programs
     if x.device.type != "tt":
         return Plan(True, fused=True)
     if s % 32 or r % 32 or t % 32 or max(p, q) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in config.BYTES:
@@ -181,7 +181,7 @@ class Measure:
             return [v.detach().cpu() for v in ((y,) if base else (y, *self._grads(y, x, w1, w2)))]
 
     def exact(self, part, kb, supply=-1):
-        """y (part 0) or dX (part 1) of kernel 3 for the uneven values, in fp32, with this block. kb None: dX of kernel 13 with this supply."""
+        """y (part 0) or dX (part 1) of the separate programs for the uneven values, in fp32, with this block. kb None: dX of lokr_fused with this supply."""
         w1, w2t, f32, (x, g) = self.w1, self.w2 if self.turned else self.w2.t(), torch.float32, self.uneven
         with torch.no_grad():
             if kb is None:
@@ -310,7 +310,7 @@ class Measure:
             return None
 
     def _adds(self, value):
-        """Kernel 21 for this size: same bits as adding separately, and not slower. It only takes a bf16 base."""
+        """Adding the base output inside the kernel for this size: same bits as adding separately, and not slower. It only takes a bf16 base."""
         if self.x.dtype != torch.bfloat16:
             return False
         one, two = value._replace(add=True), value._replace(add=False)

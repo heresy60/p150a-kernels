@@ -15,7 +15,16 @@ As of 2026-12-25. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA rank 32,
 
 Median of 30 steps (before: 10) after 6 warm-up steps. After = all kernels that apply and the functions without new device code, with `KTT_NORM_DYNAMIC=0`. The card lowers its clock when it gets hot, which changes the step time by 1 to 2%.
 
-Peak card memory in the same setup: LoRA 23.78 GiB and LoKr 25.39 GiB at 1024x1024, LoRA 19.24 GiB and LoKr 22.27 GiB at 512x512, out of 31.58 GiB.
+## Card memory
+
+Peak during a step with the kernels, same setup as above. The card has 31.58 GiB.
+
+| Case | Peak | Free | Used |
+|---|---:|---:|---:|
+| LoRA 1024x1024 | 23.78 GiB | 7.80 GiB | 75% |
+| LoRA 512x512 | 19.24 GiB | 12.34 GiB | 61% |
+| LoKr 1024x1024 | 25.39 GiB | 6.19 GiB | 80% |
+| LoKr 512x512 | 22.27 GiB | 9.31 GiB | 71% |
 
 ## LoKr factor
 
@@ -31,7 +40,7 @@ One training step with the kernels off and on. Same model and settings as above.
 
 - Factor 4 and 16 are medians or means of 5 to 13 steps from short runs. Factor 4 was run with every block checkpointed, and was not measured at 1024x1024.
 - At 1024x1024 the stock operations do not fit in L1 with factor 16 and were run in pieces.
-- Factor 16 is not faster than factor 8 yet, although it needs less arithmetic: with a larger w1 less L1 is left, so kernel 13 reads the upstream gradient from DRAM more often.
+- Factor 16 is not faster than factor 8 yet, although it needs less arithmetic: with a larger w1 less L1 is left, so the fused backward (`mcast=True`) reads the upstream gradient from DRAM more often.
 
 ## Accuracy
 

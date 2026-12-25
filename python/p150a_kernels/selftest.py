@@ -1,6 +1,6 @@
 """Pairs the references (reference/) with the kernels on the same input: build(case, dev) -> (reference, strict, auto, check). Uses no model files.
-Used by the selftest and bench commands and the external consumer test. Pass criteria: 16, 1 and 19 are bit-identical to the stock device operations. For 3, 13 and 5 the error against float64
-is at most 1.05 times that of the stock combination (dX of 13 is bit-identical to the separate version)."""
+Used by the selftest and bench commands and the external consumer test. Pass criteria: tile_map_gemm, sum_gemm and multi_gemm are bit-identical to the stock device operations. For lokr, lokr_fused and lora_up_bwd the error against float64
+is at most 1.05 times that of the stock combination (dX of lokr_fused is bit-identical to the separate version)."""
 import torch
 
 from . import ops
@@ -13,13 +13,13 @@ from .runtime.launch import tiles
 
 
 def build(case, dev, seed=150, bases=None):
-    g = torch.Generator().manual_seed(seed + case["id"])
-    if case["id"] == 13:
+    g = torch.Generator().manual_seed(seed)
+    if case["op"] == "lokr_fused":
         base = bases[case["base"]]
-        case = {**base, "id": 13}
+        case = {**base, "op": "lokr_fused"}
     dt = DT[case["dtype"]]
     r = lambda *s, k=1.0: (torch.randn(*s, generator=g) * k).to(dt)
-    if case["id"] == 16:
+    if case["op"] == "tile_map_gemm":
         if case["map"] == "head_merge":
             xs, mp = [r(case["b"], case["h"], case["t"], case["d"])], "head_merge"
             k = case["h"] * case["d"]
@@ -27,13 +27,13 @@ def build(case, dev, seed=150, bases=None):
             xs, mp, k = [r(*case["leading"], v) for v in case["ks"]], case["map"], sum(case["ks"])
         xs, w = [x.to(dev) for x in xs], r(k, case["n"]).to(dev)
         f = lambda m: lambda: ops.tile_map_gemm(xs, w, mapping=mp, mode=m)
-    elif case["id"] == 1:
+    elif case["op"] == "sum_gemm":
         ps = [(r(*case["leading"], k).to(dev), r(k, case["n"]).to(dev)) for k in case["ks"]]
         f = lambda m: lambda: ops.sum_gemm(ps, mode=m)
-    elif case["id"] == 19:
+    elif case["op"] == "multi_gemm":
         x, ws = r(*case["leading"], case["k"]).to(dev), [r(case["k"], n).to(dev) for n in case["ns"]]
         f = lambda m: lambda: ops.multi_gemm(x, ws, mode=m)
-    elif case["id"] == 5:
+    elif case["op"] == "lora_up_bwd":
         c, n, k = case["scale"], case["n"], case["rank"]
         G, H, B = r(*case["leading"], n), r(*case["leading"], k), torch.randn(k, n, generator=g)
         t = [v.to(dev) for v in (G, H, B)]
@@ -57,7 +57,7 @@ def build(case, dev, seed=150, bases=None):
 
 def build_lokr(case, dev, r, g):
     """y = scale * kron(w1, w2) x. If the token count is not a multiple of 32, zero rows are added and removed from the result."""
-    (t,), (p, q), (rr, s), c, fused = case["leading"], case["a"], case["b"], case["scale"], case["id"] == 13
+    (t,), (p, q), (rr, s), c, fused = case["leading"], case["a"], case["b"], case["scale"], case["op"] == "lokr_fused"
     x, up = r(t, q * s), r(t, p * rr)
     w1, w2 = torch.randn(p, q, generator=g) * 0.3, torch.randn(rr, s, generator=g) * 0.05
     full = tiles(t) * 32

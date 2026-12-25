@@ -1,4 +1,4 @@
-"""Kernel 13: bits of dX against kernel 3 (separate), error of dW2, time. FACTOR=16 python card_fused.py TOKENS (default factor 8)"""
+"""lokr_fused: bits of dX against the separate programs, error of dW2, time. FACTOR=16 python card_fused.py TOKENS (default factor 8)"""
 import os, sys, time
 os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "15"); os.environ["KTT_GEMM"] = "1"
 R_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."); sys.path.insert(0, R_ + "/python")

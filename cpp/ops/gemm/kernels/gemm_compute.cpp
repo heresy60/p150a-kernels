@@ -1,7 +1,7 @@
 // Compute kernel of the GEMM engine. The packer adds the K block products into fp32 partials in CB 24, and the last K block takes them out and packs: same accumulation
 // order as Kohaku-TT ktt_gemm/compute.cpp (Apache-2.0), so the same kb gives the same values.
 // mix: keeps the product Z in L1 (CB 29), multiplies it from the left by the kron(A, I32) tiles (CB 28, P x Q tiles) and writes the output directly (the small LoKr factor). sh = 1, so Z is row major.
-// add (kernel 21): rounds the result to bf16 in L1 (CB 27) and adds it to the base output (CB 26). Same FPU addition and operand order as the stock add(base, adapter).
+// add (LoKr with a base output): rounds the result to bf16 in L1 (CB 27) and adds it to the base output (CB 26). Same FPU addition and operand order as the stock add(base, adapter).
 // With several segments each one accumulates on its own, rounds to the format of the stock operations (CB 20+s), and they are added in order. direct joins all segments in one accumulation.
 #include <cstdint>
 

@@ -1,4 +1,4 @@
-"""Kernel 5: values and times of the stock version (conversion + two mm), two separate programs, and the shared dY. python card_lora.py TOKENS"""
+"""lora_up_bwd: values and times of the stock version (conversion + two mm), two separate programs, and the shared dY. python card_lora.py TOKENS"""
 import os, sys, time
 os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "15"); os.environ["KTT_GEMM"] = "1"
 R_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."); sys.path.insert(0, R_ + "/python")

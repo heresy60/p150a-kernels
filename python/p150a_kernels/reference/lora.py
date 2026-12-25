@@ -1,4 +1,4 @@
-"""PyTorch operations with the same meaning as kernel 5, and the float64 reference."""
+"""PyTorch operations with the same meaning as lora_up_bwd, and the float64 reference."""
 
 
 def up_bwd(g, h, b_rn, scale):

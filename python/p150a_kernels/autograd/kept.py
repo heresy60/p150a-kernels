@@ -1,4 +1,4 @@
-"""Parts for less recomputation (feature 24): keep the output of the first forward, and when checkpoint recomputes, rebuild only the graph without computing.
+"""Parts for less recomputation: keep the output of the first forward, and when checkpoint recomputes, rebuild only the graph without computing.
 
 checkpoint pairs the tensors saved by the first forward and by the recomputation in order, so each pair (BaseLinear and KeptLinear, SumUp and KeptSum)
 saves the same tensors in the same order. The backward calls the same operations as the stock version. The model side chooses what to keep."""
@@ -86,7 +86,7 @@ def replay_lokr(layer, x, kept, mcast=False, *, weight=None, permute=False):
 
 
 class KeptSum(SumUp):
-    """Recomputation counterpart of SumUp (kernel 1)."""
+    """Recomputation counterpart of SumUp."""
 
     @staticmethod
     def forward(ctx, x, h, b, weight, kb, five, kept):

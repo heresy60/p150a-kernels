@@ -31,7 +31,7 @@ OFF = os.environ.get("P150A_TUNED") == "0"
 def key(spec):
     s = list(spec)
     at = _tail(s)
-    if len(s) - at == 5:  # the addition of kernel 21 is not tuned separately and uses the plan without it
+    if len(s) - at == 5:  # the addend (base output of LoKr) is not tuned separately and uses the plan without it
         s = s[:-1] if any(s[at:-1]) else s[:at]
     s[4:10], s[12] = [0] * 6, 0
     return "%dx%d|" % core.grid_key() + ",".join(map(str, s))

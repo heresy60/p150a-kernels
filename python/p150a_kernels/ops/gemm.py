@@ -69,7 +69,7 @@ def _launch(tensors, spec, shapes, dtype, dtypes=None):
 
 
 def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=None, fidelity="HiFi2", kb=0, plan=None, grid=None, one_d=-1):
-    """Kernel 16. Multiplies W with several X joined along K (concat), merged heads (head_merge) or reordered K tiles (a permutation list) without copying the input.
+    """Multiplies W with several X joined along K (concat), merged heads (head_merge) or reordered K tiles (a permutation list) without copying the input.
 
     inputs: a tensor or a list. head_merge takes one [B, H, T, D] -> [B, T, N].  Permutation: a list of K tile numbers of the joined input."""
     xs = [inputs] if isinstance(inputs, torch.Tensor) else list(inputs)
@@ -80,7 +80,7 @@ def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=No
         _same_device([*xs, w_kn])
         again = lambda **k: tile_map_gemm(xs, w_kn, mapping=mapping, out_dtype=out_dtype, fidelity=fidelity, plan=plan, grid=grid, one_d=one_d, **k)
         name = mapping if isinstance(mapping, str) else "perm" + ",".join(map(str, mapping))
-        return auto.call("16", (name, fidelity, str(out_dtype), *_sig([*xs, w_kn])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
+        return auto.call("tile_map_gemm", (name, fidelity, str(out_dtype), *_sig([*xs, w_kn])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
     if mode == "reference":
         return reference.tile_map(xs, w_kn, mapping, out_dtype)
     head, table, kind = (0, 0, 0), (), 0
@@ -112,7 +112,7 @@ def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=No
 
 
 def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False, fidelity="HiFi2", kbs=None, plan=None, grid=None, one_d=-1):
-    """Kernel 1. sum(X_i @ W_i). By default each product accumulates on its own like the stock version, rounds to rounds[i], and they are added in order (inside L1).
+    """sum(X_i @ W_i). By default each product accumulates on its own like the stock version, rounds to rounds[i], and they are added in order (inside L1).
     direct=True runs all K through one fp32 accumulation (the value can differ if the stock version rounded separately)."""
     pairs = list(pairs)
     if not pairs:
@@ -126,7 +126,7 @@ def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False,
         flat = [t for p in pairs for t in p]
         _same_device(flat)
         again = lambda **k: sum_gemm(pairs, out_dtype=out_dtype, rounds=rounds, direct=direct, fidelity=fidelity, plan=plan, grid=grid, one_d=one_d, **k)
-        return auto.call("1", (fidelity, direct, str(dtype), *map(str, rounds), *_sig(flat)), lambda: again(mode="reference"), lambda kb: again(kbs=[kb] * len(pairs)))
+        return auto.call("sum_gemm", (fidelity, direct, str(dtype), *map(str, rounds), *_sig(flat)), lambda: again(mode="reference"), lambda kb: again(kbs=[kb] * len(pairs)))
     if mode == "reference":
         return reference.sum_of(pairs, rounds, dtype)
     lead, segs, xs, ws, flags = None, [], [], [], set()
@@ -147,7 +147,7 @@ def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False,
 
 
 def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity="HiFi2", kb=0, plan=None, grid=None, one_d=-1):
-    """Kernel 19. Y_i = X @ W_i for one X in one program. X is read once per group of cores and shared. The outputs are separate tensors."""
+    """Y_i = X @ W_i for one X in one program. X is read once per group of cores and shared. The outputs are separate tensors."""
     ws = list(weights_kn)
     if not ws:
         raise ValueError("no weights")
@@ -155,7 +155,7 @@ def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity="HiFi2"
     if mode == "auto":
         _same_device([x, *ws])
         again = lambda **k: multi_gemm(x, ws, out_dtype=out_dtype, fidelity=fidelity, plan=plan, grid=grid, one_d=one_d, **k)
-        return auto.call("19", (fidelity, str(out_dtype), *_sig([x, *ws])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
+        return auto.call("multi_gemm", (fidelity, str(out_dtype), *_sig([x, *ws])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
     if mode == "reference":
         return reference.multi(x, ws)
     lead, dtype = _check([x]), out_dtype or x.dtype

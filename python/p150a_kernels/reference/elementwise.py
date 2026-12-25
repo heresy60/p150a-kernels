@@ -1,4 +1,4 @@
-"""Reference formulas of silu_bwd and kernel 23, in torch only. Brackets and rounding places match the Kohaku-TT versions (tt_silu_backward, autograd of the product)."""
+"""Reference formulas of the element-wise kernels, in torch only. Brackets and rounding places match the Kohaku-TT versions (tt_silu_backward, autograd of the product)."""
 import torch
 
 

@@ -1,4 +1,4 @@
-"""Kernel 21: is base + LoKr(x) from one program bit-identical to adding separately? FACTOR=16 python card_lokr_add.py [tokens] (default factor 8)"""
+"""LoKr with a base output: is base + LoKr(x) from one program bit-identical to adding separately? FACTOR=16 python card_lokr_add.py [tokens] (default factor 8)"""
 import os
 import sys
 import time
@@ -66,7 +66,7 @@ for T in [int(v) for v in (sys.argv[1] if len(sys.argv) > 1 else "32,1120,4160")
             check(f"{T} S{s} R{r} new values {i}", torch.equal(run(b).cpu(), (b + run(None)).cpu()))
         d = run(None)
         check(f"{T} S{s} R{r} cancellation", torch.equal(run(-d).cpu(), (-d + d).cpu()))
-        # Gradients: the base side must be the incoming gradient unchanged, the adapter side must match the run without kernel 21
+        # Gradients: the base side must be the incoming gradient unchanged, the adapter side must match the run that adds separately
         ups = [torch.eye(F).repeat_interleave(32, 0).to(dev)] * 2 + [torch.eye(32).repeat(F, F).to(dev)]
         G = rnd(1, T, F * r, dt=bf).to(dev)
         grads = []

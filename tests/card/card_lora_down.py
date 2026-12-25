@@ -1,4 +1,4 @@
-"""Kernel 29: are the LoRA down projection x A^T and its gradients (dX, dA) straight from the bf16 x bit-identical to the stock autograd on an fp32 copy of x? python card_lora_down.py [tokens]"""
+"""lora_down: are the LoRA down projection x A^T and its gradients (dX, dA) straight from the bf16 x bit-identical to the stock autograd on an fp32 copy of x? python card_lora_down.py [tokens]"""
 import os
 import sys
 import time

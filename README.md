@@ -6,7 +6,7 @@ Kernels that speed up LoRA and LoKr training on the Tenstorrent **p150a** (Black
 
 - **No loss of precision.** Most kernels return exactly the same bits as the stock operations. The exceptions are listed below.
 - **Off by default.** A kernel only runs where you call it.
-- Host code and device kernels are written in C++. There is no model code in this repository.
+- Host code and device kernels are written in C++, except the three tile kernels, which use the Python kernel DSL of Kohaku-TT. There is no model code in this repository.
 
 Design: [docs/architecture.md](docs/architecture.md)
 
@@ -31,27 +31,28 @@ Other LoKr factors, memory and accuracy: [docs/models/krea2.md](docs/models/krea
 
 Times per kernel: [docs/results.md](docs/results.md)
 
-| No. | Function | What it does | Compared with the stock operations |
+| | Function | What it does | Compared with the stock operations |
 |---|---|---|---|
-| 16 | `tile_map_gemm(xs, w)` | Concatenation, head merging and tile permutation inside the matrix multiplication, without copies. Input, weight and output formats can differ | Bit-identical |
-| 1 | `sum_gemm([(x, w), ...])` | A sum of matrix multiplications in one program (base + LoRA) | Bit-identical |
-| 19 | `multi_gemm(x, [w, ...])` | Several multiplications that share one input | Bit-identical when the K blocks match |
-| 3 | `autograd.lokr.LoKrTile` | LoKr forward and backward without stacking, unstacking or format conversion | Output and dX bit-identical, dW1 and dW2 differ in the last digits |
-| 13 | no. 3 with `mcast=True` | dX and dW2 in one program. The intermediate never goes to DRAM | dX bit-identical to no. 3 |
-| 21 | no. 3 with `base=` | Adds the output of the base layer in the last stage of LoKr | Bit-identical |
-| 5 | `lora.lora_up_bwd(g, h, b)` | dH and dB of the LoRA up projection in one program | Differs in the last digits |
-| 29 | `autograd.lora.Down` | LoRA down projection and its gradients straight from a bf16 input, without an fp32 copy | Bit-identical |
-| silu | `ops.elementwise.silu_bwd(g, x)` | SiLU backward in one program | Bit-identical |
-| 23a | `gated_add(h, g, z)` | `h + g * z` | Bit-identical |
-| 23b | `gate(y, z)`, `gate_bwd` | `y * sigmoid(z)` and its gradients | Bit-identical |
-| 23c | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v` and both gradients | Bit-identical |
-| 23d | `modulate(n, a, b)` | `a * n + b` | Bit-identical |
-| 23e | `scale_bwd(d, z, a, shift)`, or 23a and 23d with `bwd=True` | Backward of 23a and 23d in one program: `d * a`, the sum of `d * z` and the sum of `d` over the tokens | Bit-identical |
-| 24 | `autograd.kept` | Keeps forward outputs so that checkpoint recomputation skips the matrix multiplication. Uses more memory | Bit-identical |
+| **Matrix multiplication** | `tile_map_gemm(xs, w)` | Concatenation, head merging and tile permutation inside the matrix multiplication, without copies. Input, weight and output formats can differ | Bit-identical |
+|  | `sum_gemm([(x, w), ...])` | A sum of matrix multiplications in one program (base + LoRA) | Bit-identical |
+|  | `multi_gemm(x, [w, ...])` | Several multiplications that share one input | Bit-identical when the K blocks match |
+| **LoRA** | `lora.lora_up_bwd(g, h, b)` | dH and dB of the LoRA up projection in one program | Differs in the last digits |
+|  | `autograd.lora.Down` | LoRA down projection and its gradients straight from a bf16 input, without an fp32 copy | Bit-identical |
+| **LoKr** | `autograd.lokr.LoKrTile` | LoKr forward and backward without stacking, unstacking or format conversion | Output and dX bit-identical, dW1 and dW2 differ in the last digits |
+|  | `LoKrTile` with `mcast=True` | dX and dW2 in one program. The intermediate never goes to DRAM | dX bit-identical to `LoKrTile` without it |
+|  | `LoKrTile` with `base=` | Adds the output of the base layer in the last stage of LoKr | Bit-identical |
+| **Element-wise** | `ops.elementwise.silu_bwd(g, x)` | SiLU backward in one program | Bit-identical |
+|  | `gated_add(h, g, z)` | `h + g * z` | Bit-identical |
+|  | `gate(y, z)`, `gate_bwd` | `y * sigmoid(z)` and its gradients | Bit-identical |
+|  | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v` and both gradients | Bit-identical |
+|  | `modulate(n, a, b)` | `a * n + b` | Bit-identical |
+|  | `scale_bwd(d, z, a, shift)`, or `gated_add` and `modulate` with `bwd=True` | Backward of `gated_add` and `modulate` in one program: `d * a`, the sum of `d * z` and the sum of `d` over the tokens | Bit-identical |
+| **Tiles (no build needed)** | `retile.stack`, `retile.unstack` | Stacks the slices of the last axis (and back) and converts bf16 <-> fp32 in one step | Bit-identical |
+|  | `addcast.add(y, d)` | bf16 + fp32 -> bf16 in one step, for adding an adapter output to the base output | Rounds once instead of twice, so the last digit can differ |
+|  | `rotate.rotate(x, cos, sin, shape)` | Rotary position embedding (half-split) in one program instead of six | Bit-identical |
+| **Checkpointing** | `autograd.kept` | Keeps forward outputs so that checkpoint recomputation skips the matrix multiplication. Uses more memory | Bit-identical |
 
-LoKr kernels 3, 13 and 21 check a new size by themselves. The first time a size is met (w1, w2 and token count), it is compared once with the stock operations on random values, which takes 1 to 10 seconds, and the result is stored in `~/.cache/p150a_kernels/`. y and dX must have the same bits even before rounding to bf16, and the errors of dW1 and dW2 against fp64 must not exceed those of the stock operations. If the stock block does not fit in L1, the error decides instead of the bits. Kernels 13 and 21 are only used where they are faster. Sizes for models of width 3072, 3840, 4096, 4608 and 6144 with factor 4, 8 and 16 are already in `configs/lokr/`. If a side of w1 is over 16 or a side of w2 is not a multiple of 32, or if a size does not pass, `Unsupported` is raised and the caller should run the stock operation. `P150A_LOKR_SIZES=known` turns the check off.
-
-Three tile kernels need no build: `retile` (changes only shape and format), `addcast` (bf16 + fp32 in one step) and `rotate` (rotary position embedding).
+The LoKr kernels check a new size by themselves. The first time a size is met (w1, w2 and token count), it is compared once with the stock operations on random values, which takes 1 to 10 seconds, and the result is stored in `~/.cache/p150a_kernels/`. y and dX must have the same bits even before rounding to bf16, and the errors of dW1 and dW2 against fp64 must not exceed those of the stock operations. If the stock block does not fit in L1, the error decides instead of the bits. `mcast=True` and `base=` only take effect where they are faster. Sizes for models of width 3072, 3840, 4096, 4608 and 6144 with factor 4, 8 and 16 are already in `configs/lokr/`. If a side of w1 is over 16 or a side of w2 is not a multiple of 32, or if a size does not pass, `Unsupported` is raised and the caller should run the stock operation. `P150A_LOKR_SIZES=known` turns the check off.
 
 Some functions need no new device code: they get faster by calling existing operations differently.
 
@@ -65,7 +66,7 @@ Some functions need no new device code: they get faster by calling existing oper
 | `LoKrTile` with `drop_z=True` | Skips writing an intermediate that the first checkpointed forward throws away | Bit-identical |
 | `autograd.cut.DropHead` | Backward of a slice that drops leading tokens | Bit-identical |
 
-Where the last digits differ, the error against an fp64 reference is the same as for the stock operations. Only the order of summation changes.
+Where the last digits differ, the error against an fp64 reference is the same as for the stock operations (slightly smaller for `addcast`). Apart from `addcast`, only the order of summation changes.
 
 ## Requirements
 - One p150a, Linux, x86-64
@@ -101,7 +102,7 @@ The examples show how to use the kernels in a layer.
 - [examples/lora_linear.py](examples/lora_linear.py): a LoRA linear layer, compared with the stock operations bit by bit and timed
 - [examples/lokr_linear.py](examples/lokr_linear.py): a LoKr adapter term, compared with fp64 on the CPU
 
-Kernels 16, 1 and 19 take a `mode`.
+`tile_map_gemm`, `sum_gemm` and `multi_gemm` take a `mode`.
 
 | `mode` | Behaviour |
 |---|---|

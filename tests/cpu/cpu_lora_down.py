@@ -1,4 +1,4 @@
-"""Kernel 29 without a card: the rule that picks a layout (it must not pick a wrong one even if the first gradient is zero), falling back to the stock version, autograd hookup."""
+"""lora_down without a card: the rule that picks a layout (it must not pick a wrong one even if the first gradient is zero), falling back to the stock version, autograd hookup."""
 import os
 import sys
 

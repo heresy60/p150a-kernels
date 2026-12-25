@@ -1,4 +1,4 @@
-// Kernel 5: backward of the LoRA up projection. Reads dY once and computes dH = dY B^T and dB = H^T dY in one program.
+// lora_bwd: backward of the LoRA up projection. Reads dY once and computes dH = dY B^T and dB = H^T dY in one program.
 #include "p150a/program.hpp"
 
 #include <sstream>

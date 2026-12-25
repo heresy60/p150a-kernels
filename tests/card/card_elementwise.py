@@ -1,4 +1,4 @@
-"""Are silu_bwd and kernel 23 bit-identical to the stock version? python card_elementwise.py [ways]
+"""Are the element-wise kernels bit-identical to the stock version? python card_elementwise.py [ways]
 Inputs of sigmoid and silu cover all 65,536 bf16 values, and formulas with a vector cover every pair of 128 x 128 mantissas. The fastest bit-identical way per formula is printed at the end."""
 import os
 import sys
@@ -157,8 +157,8 @@ class OldGate(torch.autograd.Function):
 
 
 for name, plain, others, args, grad in (
-        ("23c", lambda p, q: F.silu(p) * q, (lambda p, q: ae.SwiGLU.apply(p, q), lambda p, q: ae.SwiGLU.apply(p, q, False), ae.SwiGLUForward.apply, lambda p, q: ae.SiLU.apply(p) * q), (u, v), g),
-        ("23b", OldGate.apply, (ae.Gate.apply,), (y, z2), g2), ("23a", lambda h, g, z: h + g * z, (ae.GatedAdd.apply,), (h, a, y), g2), ("23d", lambda a, n, b: a * n + b, (ae.Modulate.apply,), (a, y, b), g2)):
+        ("swiglu", lambda p, q: F.silu(p) * q, (lambda p, q: ae.SwiGLU.apply(p, q), lambda p, q: ae.SwiGLU.apply(p, q, False), ae.SwiGLUForward.apply, lambda p, q: ae.SiLU.apply(p) * q), (u, v), g),
+        ("gate", OldGate.apply, (ae.Gate.apply,), (y, z2), g2), ("gated_add", lambda h, g, z: h + g * z, (ae.GatedAdd.apply,), (h, a, y), g2), ("modulate", lambda a, n, b: a * n + b, (ae.Modulate.apply,), (a, y, b), g2)):
     res = []
     for f in (plain, *others):
         leaf = [t.clone().requires_grad_() for t in args]

@@ -4,7 +4,7 @@ import argparse, csv, json, os, statistics as st, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "../.."))
 CARD = "tests/card/"
-SCRIPTS = {16: CARD + "card_gemm.py 16", 1: CARD + "card_gemm.py 1", 19: CARD + "card_gemm.py 19", 3: CARD + "card_lokr_add.py 1120", 13: CARD + "card_fused.py 1088", 5: CARD + "card_lora.py 1088"}
+SCRIPTS = {**{n: f"{CARD}card_gemm.py {n}" for n in ("tile_map_gemm", "sum_gemm", "multi_gemm")}, "lokr": CARD + "card_lokr_add.py 1120", "lokr_fused": CARD + "card_fused.py 1088", "lora_up_bwd": CARD + "card_lora.py 1088"}
 CPU = ("tests/cpu/reference_numpy.py", "tests/cpu/cpu_topology.py", "tests/cpu/cpu_layout.py", "tests/backends/cpu_registry.py", "tests/cpu/cpu_precision.py", "tests/cpu/cpu_elementwise.py")
 
 
@@ -54,7 +54,7 @@ def load(path):
 
 
 def run_cases(a, dev, mode, d):
-    """Small cases in strict or auto mode. Returns the numbers that failed."""
+    """Small cases in strict or auto mode. Returns the kernels that failed."""
     from . import selftest as cases
     from .runtime import auto
     from .runtime import launch as core
@@ -63,7 +63,7 @@ def run_cases(a, dev, mode, d):
     failed = []
     log = open(d + "/correctness.jsonl", "a")
     for case in spec["cases"]:
-        if case["id"] not in a.ids:
+        if case["op"] not in a.ops:
             continue
         core.reset_stats()
         try:
@@ -76,12 +76,12 @@ def run_cases(a, dev, mode, d):
                 good, text = False, "no dedicated program ran"
         except (core.Unsupported, ValueError, RuntimeError) as e:
             good, text, ran = False, f"{type(e).__name__}: {str(e).splitlines()[0][:200]}", 0
-        rec = {"id": case["id"], "mode": mode, "ok": bool(good), "text": text, "case": case, "programs": core.stats()}
+        rec = {"op": case["op"], "mode": mode, "ok": bool(good), "text": text, "case": case, "programs": core.stats()}
         log.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        print(f"{case['id']:>2} {mode} {'PASS' if good else 'FAIL'} {text}", flush=True)
+        print(f"{case['op']:<13} {mode} {'PASS' if good else 'FAIL'} {text}", flush=True)
         if not good:
-            failed.append(case["id"])
-            json.dump(rec, open(f"{d}/failures/{case['id']}_{mode}.json", "w"), ensure_ascii=False, indent=1)
+            failed.append(case["op"])
+            json.dump(rec, open(f"{d}/failures/{case['op']}_{mode}.json", "w"), ensure_ascii=False, indent=1)
     if mode == "auto":
         print("auto choices", {str(k): v for k, v in auto.CHOICE.items()})
     return failed
@@ -95,7 +95,7 @@ def selftest(a):
     dev, env = environment()
     run, d = record(a.out, env)
     failed = run_cases(a, dev, a.mode, d)
-    print(f"records {d} | failed numbers {failed or 'none'}\nfull card tests: " + "; ".join(f"tools/card_run.sh plain 90 LOG {SCRIPTS[i]}" for i in a.ids))
+    print(f"records {d} | failed {failed or 'none'}\nfull card tests: " + "; ".join(f"tools/card_run.sh plain 90 LOG {SCRIPTS[i]}" for i in a.ops))
     return bool(failed)
 
 
@@ -115,15 +115,15 @@ def bench(a):
     rows, tele = csv.writer(open(d + "/timings.csv", "w")), csv.writer(open(d + "/telemetry.csv", "w"))
     rows.writerow(["run_id", "case", "variant", "round", "position", "repeats", "wall_ms", "device_ms"])
     for i, case in enumerate(spec["cases"]):
-        if case["id"] not in a.ids:
+        if case["op"] not in a.ops:
             continue
         try:
             ref, strict, by_auto, check = cases.build(case, dev, spec["seed"], bases)
             fs = {"reference": ref, "strict": strict, "auto": by_auto}
             good, text = check(ref(), strict())
         except (core.Unsupported, ValueError, RuntimeError) as e:
-            print(f"{case['id']:>2} unsupported {str(e).splitlines()[0][:160]}")
-            failed.append(case["id"])
+            print(f"{case['op']:<13} unsupported {str(e).splitlines()[0][:160]}")
+            failed.append(case["op"])
             continue
         n = {}
         for v in names:  # warm-up and choice of the repeat count (about 100 ms per sample)
@@ -140,15 +140,15 @@ def bench(a):
                 synchronize(); ms = (time.perf_counter() - s) * 1e3 / n[v]
                 S[v].append(ms); rows.writerow([run, i, v, rnd, pos, n[v], f"{ms:.5f}", "not checked"]); tele.writerow([time.time(), f"{i}:{v}", *telemetry().values()])
         med = {v: st.median(x) for v, x in S.items()}
-        print(f"{case['id']:>2} {'PASS' if good else 'FAIL'} " + " | ".join(f"{v} {med[v]:.4f}±{st.median(abs(x - med[v]) for x in S[v]):.4f} ms" for v in names) + f" ({100 * (med[names[1]] / med[names[0]] - 1):+.1f}%) {text}", flush=True)
-        failed += [] if good else [case["id"]]
+        print(f"{case['op']:<13} {'PASS' if good else 'FAIL'} " + " | ".join(f"{v} {med[v]:.4f}±{st.median(abs(x - med[v]) for x in S[v]):.4f} ms" for v in names) + f" ({100 * (med[names[1]] / med[names[0]] - 1):+.1f}%) {text}", flush=True)
+        failed += [] if good else [case["op"]]
     json.dump(core.stats(), open(d + "/plans.json", "w"), ensure_ascii=False, indent=1)
-    print("records", d, "| failed numbers", failed or "none")
+    print("records", d, "| failed", failed or "none")
     return bool(failed)
 
 
 def precision_audit(argv):
-    """Feature 27. Judges two run records against a specification (no card needed)."""
+    """Judges two run records against a specification (no card needed)."""
     from .precision.regression import run
 
     p = argparse.ArgumentParser(prog="p150a_kernels precision-audit")
@@ -163,13 +163,13 @@ def precision_audit(argv):
 
 
 def bench_matrix(argv):
-    """Feature 28. Builds the combinations and their order and prints the table (no card needed). The model-side runner does the measuring from plan.json."""
+    """Builds the combinations and their order and prints the table (no card needed). The model-side runner does the measuring from plan.json."""
     from .benchmarking import matrix
 
     p = argparse.ArgumentParser(prog="p150a_kernels bench matrix")
     p.add_argument("action", choices=("plan", "report"))
-    p.add_argument("--features", help="feature numbers to measure, e.g. 3,13,21")
-    p.add_argument("--checks", help="folder with the results of feature 27: <folder>/<combination>/verdict.json and regression_spec.json for each combination")
+    p.add_argument("--features", help="kernels to measure, e.g. lokr,lokr_fused,lokr_add")
+    p.add_argument("--checks", help="folder with the results of precision-audit: <folder>/<combination>/verdict.json and regression_spec.json for each combination")
     p.add_argument("--run", required=True)
     a = p.parse_args(argv)
     if a.action == "plan":
@@ -192,14 +192,16 @@ def main():
     p = argparse.ArgumentParser(prog="p150a_kernels", description=__doc__)
     p.add_argument("command", choices=("doctor", "selftest", "bench"))
     p.add_argument("--backend", choices=("cpu", "p150a"), default="p150a")
-    p.add_argument("--ops", default="16,1,19,3,13,5")
+    p.add_argument("--ops", default=",".join(SCRIPTS), help="kernels to run, separated by commas (default: all)")
     p.add_argument("--mode", choices=("strict", "auto"), default="strict")
     p.add_argument("--spec")
     p.add_argument("--compare", default="reference,strict")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--out", default=ROOT + "/runs/cli")
     a = p.parse_args()
-    a.ids = [int(v) for v in a.ops.split(",")]
+    a.ops = a.ops.split(",")
+    if unknown := sorted(set(a.ops) - set(SCRIPTS)):
+        p.error(f"unknown kernels {unknown}, choose from {list(SCRIPTS)}")
     os.environ.setdefault("KTT_GEMM", "1")
     os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "20")
     if a.command == "doctor":

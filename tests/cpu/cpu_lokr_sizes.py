@@ -34,7 +34,7 @@ class Fake(L.Measure):
         return ([torch.tensor([1.0])] * 4 if self.ok else None), self.piece
 
     def exact(self, part, kb, supply=-1):
-        """fp32 values. kb None is kernel 13."""
+        """fp32 values. kb None is lokr_fused."""
         self.ran.append((part, kb))
         if kb is None:
             if supply == 1 and not self.idle:
@@ -68,13 +68,13 @@ check("one matching block per side", (d.ours, d.kb, d.kb_back, d.add, d.note) ==
 d = Fake(match=((2, 4, 8), (4,)), times={(0, 4): 0.5}).decide()
 check("fastest of several matching blocks", d.kb == 4, d)
 d = Fake(times={("fused", True): 2}).decide()
-check("kernel 13 slower -> separate", not d.fused, d)
+check("lokr_fused slower -> separate", not d.fused, d)
 d = Fake(times={("fused", True): 0.5}).decide()
-check("kernel 13 faster -> used", d.fused, d)
+check("lokr_fused faster -> used", d.fused, d)
 d = Fake(times={("fused", True): 0.5, "idle": 0.4}).decide()
-check("kernel 13 with idle suppliers faster -> used", d.fused and d.supply == 1, d)
+check("lokr_fused with idle suppliers faster -> used", d.fused and d.supply == 1, d)
 d = Fake(times={("fused", True): 0.5, "idle": 0.6}).decide()
-check("kernel 13 with idle suppliers slower -> all supply", d.fused and d.supply == -1, d)
+check("lokr_fused with idle suppliers slower -> all supply", d.fused and d.supply == -1, d)
 d = Fake(times={("fused", True): 2, "idle": 0.6}).decide()
 check("only idle suppliers beat the separate programs", d.fused and d.supply == 1, d)
 f = Fake(times={("fused", True): 0.5, "idle": 0.4})
@@ -82,24 +82,24 @@ f.idle = False
 d = f.decide()
 check("no idle cores -> all supply", d.fused and d.supply == -1, d)
 d = Fake(add=(1, 2)).decide()
-check("kernel 21 slower -> added separately", d.ours and not d.add, d)
-check("kernel 21 only for bf16", not Fake(dtype=torch.float32).decide().add)
+check("addition inside the kernel slower -> added separately", d.ours and not d.add, d)
+check("addition inside the kernel only for bf16", not Fake(dtype=torch.float32).decide().add)
 d = Fake(match=((), (4,)), fits=(4, 4)).decide()
 check("no matching block, error within the limit", d.ours and d.kb <= 4 and "y" in d.note and "dX" not in d.note, d)
 d = Fake(match=((), (4,)), off=1.05).decide()
 check("no matching block, error too large -> refused", not d.ours and d.note, d)
 d = Fake(dw=(1.0, 1.5)).decide()
-check("kernel 13 less accurate -> separate", d.ours and not d.fused, d)
+check("lokr_fused less accurate -> separate", d.ours and not d.fused, d)
 d = Fake(dw=(1.5, 1.5), piece=32).decide()
 check("gradients less accurate -> refused, piece kept", not d.ours and d.piece == 32, d)
 d = Fake(stock=False).decide()
 check("nothing to compare with -> refused", not d.ours, d)
 f = Fake(times={("fused", True): 0.5})
 f.same13 = False
-check("kernel 13 with other fp32 bits -> separate even if faster", not f.decide().fused)
+check("lokr_fused with other fp32 bits -> separate even if faster", not f.decide().fused)
 f = Fake(times={("fused", True): 0.5})
 f.first = True
-check("S < R never uses kernel 13", not f.decide().fused)
+check("S < R never uses lokr_fused", not f.decide().fused)
 f = Fake(piece=32)
 f.split = 1.2
 check("stock version in pieces: dW1 of all tokens may scatter", f.decide().ours)
@@ -107,7 +107,7 @@ f.split = 1.6
 check("stock version in pieces: dW1 beyond the scatter is refused", not f.decide().ours)
 f = Fake()
 f.same21 = False
-check("kernel 21 with other bits -> added separately", not f.decide().add)
+check("addition inside the kernel with other bits -> added separately", not f.decide().add)
 f = Fake(match=((4,), (4,)), fits=(4, 4))
 d = f.decide()
 check("a forward block that does not fit is skipped", (d.kb, d.kb_back) == (4, 4), d)

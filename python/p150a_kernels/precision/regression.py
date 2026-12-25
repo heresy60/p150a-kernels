@@ -19,7 +19,7 @@ def canonical(value):
 
 
 def fingerprint(spec):
-    """Identifier made from the specification before the run. Run number, time and temporary paths are not part of it. Feature 28 uses this function too."""
+    """Identifier made from the specification before the run. Run number, time and temporary paths are not part of it. `bench matrix` uses this function too."""
     return hashlib.sha256(canonical([FORMAT, {k: spec.get(k) for k in SPEC}]).encode()).hexdigest()[:24]
 
 
@@ -106,7 +106,7 @@ def result(spec, verdict, reasons, **more):
 def accepted(verdict, spec):
     """May this combination be timed after this verdict? Returns the reason if not (None if it may)."""
     if not verdict:
-        return "no verdict from feature 27"
+        return "no verdict from precision-audit"
     if verdict.get("format") != FORMAT or verdict.get("mode") != "regression":
         return "result of another format or mode"
     if verdict.get("exit") != EXIT.get(verdict.get("verdict")):

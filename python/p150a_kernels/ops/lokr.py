@@ -1,4 +1,4 @@
-"""Device calls of kernel 3 (LoKr as a factor product without expansion), 13 (intermediates pass through L1/NoC) and 21 (returns the sum with the base output). Gradients are in autograd/lokr.py.
+"""Device calls of LoKr as a factor product without expansion: separate programs, and the fused backward (intermediates pass through L1/NoC). Both can return the sum with the base output. Gradients are in autograd/lokr.py.
 
 Layout: a flat [.., T, Q*S] has the same tile numbers as the stacked [T/32, Q*32, S] (S a multiple of 32). So stacking and unstacking move no tiles:
 they just read and write the same numbers, and bf16 -> fp32 happens while reading (the value is unchanged)."""
@@ -14,7 +14,7 @@ from . import gemm
 
 def mm_mix(x, w_sr, w1=None, *, q, out_shape, flip=False, out_dtype=torch.bfloat16, save_z=False, fidelity="HiFi2", kb=0, plan=None, grid=None, one_d=-1, addend=None):
     """Computes stack(x) @ w_sr (the intermediate Z stays in L1), multiplies by kron(w1, I32) from the left if w1 is given (w1^T with flip) and returns the flat layout out_shape.
-    addend (kernel 21): a bf16 tensor of the output shape. The result is rounded to bf16 and addend + result is returned (bit-identical to the stock add). Nothing is modified in place.
+    addend: a bf16 tensor of the output shape. The result is rounded to bf16 and addend + result is returned (bit-identical to the stock add). Nothing is modified in place.
     Flat or stacked, x has the same tiles. save_z also returns Z before the mix, [T/32, Q*32, R] fp32 (for the backward, packed from the same registers)."""
     s, r = w_sr.shape
     rows = x.numel() // (32 * s)
@@ -78,7 +78,7 @@ def slice_gram(g, z, *, p, q, r, fidelity="HiFi2", kb=0, layout=-1):
 
 
 def fused_backward(g, x, w1, w2t, *, fidelity="HiFi2", group_rows=0, half=0, suppliers=-1, dx_dtype=None):
-    """Kernel 13. Computes (dX = U w2, dW2) in one program without writing U = kron(w1, I32)^T stack(g) to DRAM. dW2 keeps the operand order of the stock version:
+    """lokr_fused. Computes (dX = U w2, dW2) in one program without writing U = kron(w1, I32)^T stack(g) to DRAM. dW2 keeps the operand order of the stock version:
     U^T X if w2 is stored as [R, S], X^T U if it is stored transposed. The returned shape is always [S, R].
     suppliers: -1/0 all cores of a group take turns building U, 1 only cores without an S column build it (on 12x10: 110 compute + 10 supply).
     dx_dtype: dtype of dX (default: that of x)."""
@@ -99,7 +99,7 @@ def kb_for(k, tokens):
 
 
 def gemm_add(g, weight, acc, kb=16):
-    """bf16(g @ weight) + acc. Uses the addition of kernel 21 so that the product is not written to DRAM and read back just to be added.
+    """bf16(g @ weight) + acc. Uses the addend of the GEMM engine so that the product is not written to DRAM and read back just to be added.
     With the stock K accumulation block (4 for long products) plus the addition buffers in L1 it would be slower than the stock version, so it uses 16. A few elements can therefore differ in the last digit.
     Once per shape it is compared with the stock version; if more than 1 in 100,000 elements differ, or any differs by more than two bf16 steps (relative to the size before adding), the stock order is used. tests/card/card_reuse.py checks the error against fp64."""
     plain = lambda g, acc: g @ weight + acc
