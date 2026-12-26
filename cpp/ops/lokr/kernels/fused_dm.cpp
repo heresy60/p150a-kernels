@@ -181,7 +181,8 @@ void kernel_main() {
                         continue;
                     }
                     const uint32_t x0 = get_arg_val<uint32_t>(a), y0 = get_arg_val<uint32_t>(a + 1), x1 = get_arg_val<uint32_t>(a + 2), y1 = get_arg_val<uint32_t>(a + 3);
-                    noc_async_write_multicast(from, get_noc_multicast_addr(x0, y0, x1, y1, to), bytes, count);  // The source (CB and valid) stays untouched until the barrier below, so there is no wait per panel
+                    noc_async_write_multicast(from, get_noc_multicast_addr(x0, y0, x1, y1, to), bytes, count);
+                    noc_async_writes_flushed();  // The data leaves this core before the signal does. The source (CB and valid) stays untouched until the barrier below
                     noc_semaphore_set_multicast(valid, get_noc_multicast_addr(x0, y0, x1, y1, valid), count);
                 }
             }
