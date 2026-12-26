@@ -25,7 +25,7 @@ English | [한국어](architecture.ko.md)
 4. The device kernels read tiles from DRAM, calculate and write the result. One core per row or column reads an input and multicasts it to the others.
 
 ## Precision rules
-- The math fidelity (HiFi2 by default, fp32 accumulation) and the places where values are rounded are the same as in the stock operations. There is no option that lowers them. `gated_add` with `way=1` rounds the sum once instead of twice, like a CPU.
+- The math fidelity (HiFi2 by default, fp32 accumulation) and the places where values are rounded are the same as in the stock operations at their default setting (HiFi2). There is no option that lowers them. `gated_add` with `way=1` rounds the sum once instead of twice, like a CPU.
 - A different K block (`kb`) changes the order of summation and therefore the last digits. `auto` compares the bits with the stock operation once per shape, keeps the `kb` that matches, and uses the stock operation if none does.
 - Kernels that cannot be bit-identical (dW1 and dW2 of `LoKrTile`, `lora_up_bwd`, `attention_backward`) are tested against fp64: their error must not exceed that of the stock operations.
 
