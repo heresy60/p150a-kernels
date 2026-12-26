@@ -2,7 +2,7 @@
 Otherwise that shape keeps using the stock version. Results and reasons are kept in CHOICE."""
 import torch
 
-CHOICE = {}  # (name, shape) -> kb or a reason (str)
+CHOICE = {}  # (name, shape) -> kb or a reason (str); from first_fit the name of the way
 
 
 def call(name, shape, reference, candidate):
@@ -30,3 +30,19 @@ def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3)):
                 break
     hit = CHOICE[key]
     return hit if isinstance(hit, int) else None
+
+
+def first_fit(name, shape, ways):
+    """ways: {name of the way: function}, the preferred one first. Returns the result of the first way that is not refused (Unsupported). Later calls of the shape start from that way."""
+    from .launch import Unsupported, grid_key
+
+    key, names = (name, *grid_key(), *shape), list(ways)
+    for way in names[names.index(CHOICE.get(key, names[0])):]:
+        try:
+            out = ways[way]()
+        except Unsupported:
+            if way == names[-1]:
+                raise
+            continue
+        CHOICE[key] = way
+        return out

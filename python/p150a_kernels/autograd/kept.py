@@ -75,10 +75,10 @@ class KeptLoKrLinear(LoKrLinear):
         return kept.view_as(kept)
 
 
-def replay_lokr(layer, x, kept, mcast=False, *, weight=None, permute=False):
+def replay_lokr(layer, x, kept, mcast=False, *, weight=None, permute=False, scale=None):
     """Recomputation counterpart of forward_lokr: rebuilds the intermediates the backward reads and skips the permutation that only the output needs. Do not use
-    the returned value unless weight was given (a layer that also covers the base)."""
-    args = _args(layer, x, mcast)
+    the returned value unless weight was given (a layer that also covers the base). scale: as in the first forward."""
+    args = _args(layer, x, mcast, scale)
     if weight is not None:
         return KeptLoKrLinear.apply(*args, weight, kept)
     y = LoKrTile.apply(*args, None)

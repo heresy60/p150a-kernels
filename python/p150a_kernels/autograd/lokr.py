@@ -5,6 +5,7 @@ from ..backends import registry
 from ..config import Unsupported
 from ..ops.lokr import fused_backward, gemm_add, mix, mm_mix, permute, slice_gram, token_gram
 from . import lokr_sizes
+from .lora import scaled
 
 
 class LoKrTile(torch.autograd.Function):
@@ -144,19 +145,22 @@ def adds(layer):
     return layer.reorder is None or layer.rows is not None
 
 
-def _args(layer, x, mcast):
-    w1, w2 = layer.factor("w1"), layer.factor("w2")
+def _args(layer, x, mcast, scale=None):
+    if scale is None and getattr(layer, "scale", 1) != 1:  # A guess would be silently wrong: the caller may multiply the output already
+        raise ValueError(f"layer.scale is {layer.scale}: pass scale=, the factor to apply inside (1 if you multiply the returned term yourself)")
+    w1, w2 = scaled(layer.factor("w1"), 1 if scale is None else scale), layer.factor("w2")
     w2t = w2.t() if layer.rows is None else _Select.apply(w2.t(), layer.rows, layer.rows_inverse)
     return x, w1, w2t, w2.shape[1] < w2.shape[0], layer.up_l, layer.up_m, layer.tile_mask, mcast
 
 
-def forward_lokr(layer, x, mcast=False, base=None, *, weight=None, drop_z=False, permute=False):
+def forward_lokr(layer, x, mcast=False, base=None, *, weight=None, drop_z=False, permute=False, scale=None):
     """Adapter term of one LoKr layer. layer is a module with factor("w1"), factor("w2"), up_l, up_m, tile_mask, reorder, inverse, rows, rows_inverse (see examples/). As in the stock version the output permutation is applied to the rows of w2 when it is the same for every slice,
     otherwise to the output. With base it returns base + adapter term instead of the adapter term.
-    weight: the frozen base weight [N, K] instead of base; the layer then covers the base product too (LoKrLinear). drop_z: see LoKrTile. permute: output permutation as a matrix product (layers with a remaining permutation then accept base too)."""
+    weight: the frozen base weight [N, K] instead of base; the layer then covers the base product too (LoKrLinear). drop_z: see LoKrTile. permute: output permutation as a matrix product (layers with a remaining permutation then accept base too).
+    scale: factor on the adapter term, applied inside. Usually layer.scale, or 1 if you multiply the returned term yourself. Without it a layer whose scale is not 1 raises ValueError."""
     if (weight is not None or base is not None and not permute) and not adds(layer):
         raise Unsupported("the output permutation is the last step")
-    args = _args(layer, x, mcast)
+    args = _args(layer, x, mcast, scale)
     if weight is not None:
         return LoKrLinear.apply(*args, weight, drop_z)
     if adds(layer):

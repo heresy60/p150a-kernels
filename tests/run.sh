@@ -5,7 +5,7 @@ R=$(cd "$(dirname "$0")/.." && pwd); cd $R; L=${2:-runs/tests/$(date +%Y%m%d_%H%
 judge() { # name exit-code
   if [ $2 = 0 ] && ! grep -qE "failed ([1-9]|\[[^]])|^FAIL|not refused" $L/$1.log; then echo "PASS $1 | $(tail -1 $L/$1.log | cut -c1-140)"; else echo "FAIL $1 (exit $2) $L/$1.log"; bad=1; fi; }
 if [ "$1" = cpu ]; then
-  for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_reuse backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
+  for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_lora_up cpu/cpu_scale cpu/cpu_reuse backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
   $PY -B tests/regression/bitcompare.py --selftest > $L/bitcompare.log 2>&1 & p[${#p[@]}]="$! bitcompare"
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
 [ "$1" = card ] || { echo "cpu | card"; exit 2; }
@@ -25,6 +25,7 @@ one attention 90 tests/card/card_attention.py
 one norm_rotate 90 tests/card/card_norm_rotate.py
 one lora 120 tests/card/card_lora.py 1088
 one lora_down 120 tests/card/card_lora_down.py 1088
+one scale 120 tests/card/card_scale.py 1088
 one reuse 120 tests/card/card_reuse.py 1088
 one cache_args 60 tests/card/card_cache_args.py
 one refuse 60 tests/card/card_refuse.py

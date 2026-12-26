@@ -1,9 +1,18 @@
-"""Two ways to add the LoRA up projection to the base output with their backward, the down projection, and both joined into one layer that also returns the summed dX."""
+"""Two ways to add the LoRA up projection to the base output with their backward, the down projection, and both joined into one layer that also returns the summed dX.
+
+For an adapter scale (alpha / rank) other than 1 pass scaled(B, scale) as B."""
 import torch
 
 from ..backends import registry
 from ..ops.gemm import sum_gemm
-from ..ops.lora import lora_down, lora_down_bwd, lora_dx, lora_up_bwd, lora_up_bwd_separate  # noqa: F401
+from ..ops.lora import lora_down, lora_down_bwd, lora_dx, lora_up_bwd, lora_up_bwd_separate
+from ..runtime import auto
+
+
+def scaled(weight, scale):
+    """One weight of the adapter (B of LoRA, w1 of LoKr) times the adapter scale. Scale the adapter here and nowhere else: the output and the gradients of the other weights and of x
+    come from the scaled weight, and autograd multiplies the gradient of this one, so each carries the scale exactly once. The product is taken again in a recomputation. Scale 1 returns the weight itself and costs nothing."""
+    return weight if scale == 1 else weight * scale
 
 
 class UpAdd(torch.autograd.Function):
@@ -17,8 +26,8 @@ class UpAdd(torch.autograd.Function):
     @staticmethod
     def backward(ctx, g):
         h, b = ctx.saved_tensors
-        dh, db = lora_up_bwd(g, h, b.t())
-        return g, (dh if ctx.needs_input_grad[1] else None), (db.t() if ctx.needs_input_grad[2] else None)
+        dh, db = _up_bwd(g, h, b, True)
+        return g, (dh if ctx.needs_input_grad[1] else None), (db if ctx.needs_input_grad[2] else None)
 
 
 class Down(torch.autograd.Function):
@@ -57,12 +66,19 @@ class SumUp(torch.autograd.Function):
 
 
 def _up_bwd(g, h, b, five):
-    """(dH, dB) of the up projection. lora_up_bwd if five, otherwise the stock operations."""
-    if five:
-        dh, db = lora_up_bwd(g, h, b.t())
+    """(dH, dB [N, r]) of the up projection. If five: one program, or two if L1 is too small for that (large ranks), or the stock operations. What fits is remembered per size."""
+    def stock():
+        f = g.to(h.dtype)
+        return f @ b, f.reshape(-1, f.shape[-1]).t() @ h.reshape(-1, h.shape[-1])
+
+    def ours(program):
+        dh, db = program(g, h, b.t())
         return dh, db.t()
-    f = g.to(h.dtype)
-    return f @ b, f.reshape(-1, f.shape[-1]).t() @ h.reshape(-1, h.shape[-1])
+
+    if not five:
+        return stock()
+    ways = {"one program": lambda: ours(lora_up_bwd), "two programs": lambda: ours(lora_up_bwd_separate), "stock operations": stock}
+    return auto.first_fit("LoRA up backward", (g.numel() // g.shape[-1], g.shape[-2], *b.shape, g.dtype, h.dtype, b.dtype, b.is_contiguous()), ways)
 
 
 class SumUpDown(torch.autograd.Function):

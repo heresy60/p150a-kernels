@@ -31,11 +31,15 @@ def lora_up_bwd(g, h, b_rn, *, scale=1.0, mode="strict", fidelity="HiFi2", block
 
 
 def lora_up_bwd_separate(g, h, b_rn, *, kb=0):
-    """For comparison: two separate programs (reading g without conversion). dH is bit-identical because its K accumulation order matches the stock version."""
+    """lora_up_bwd as two programs, one for dH and one for dB. Slower than lora_up_bwd where that fits, but each needs less L1, so it takes ranks that lora_up_bwd refuses (there 2 to 3 times faster than the stock operations).
+    dB is h^T @ g: in the operand order of the stock autograd (g^T @ h) a wide N does not fit in L1. At HiFi2 this order has 1.4 times the error of the stock version, at HiFi4 about a tenth of it, for 1 to 4% more time.
+    dH is bit-identical to the stock version if kb is its K accumulation block."""
     from .lokr import token_gram
 
-    return gemm.tile_map_gemm(g, b_rn.t(), out_dtype=torch.float32, kb=kb), token_gram(h, g, m=h.shape[-1], n=g.shape[-1])
-
+    r, n = b_rn.shape
+    if r % 32 or n % 32 or g.shape[-2] % 32:
+        raise Unsupported("M, N and r must be multiples of 32")
+    return gemm.tile_map_gemm(g, b_rn.t(), out_dtype=torch.float32, kb=kb), token_gram(h, g, m=r, n=n, fidelity="HiFi4")
 
 
 def _kbs(k):
