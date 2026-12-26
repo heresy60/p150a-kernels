@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import types
 
 TMP = tempfile.mkdtemp()
 os.environ["P150A_LOKR_FILE"] = TMP + "/sizes.json"
@@ -177,6 +178,19 @@ for name, args in (("width not a multiple of 32", (w1, w(240, 128), card(64, 192
     except Unsupported:
         check("refuses " + name, len(made) == 3)
 check("stock piece of a refused size", L.stock_piece(w1, torch.zeros(128, 240), False, card(64, 1920)) == 0 and L.stock_piece(w1, torch.zeros(128, 256), False, card(64)) == 0)
+before, count = L.Measure, len(made)
+L.Measure = lambda *a, **k: made.append(a) or types.SimpleNamespace(stock=lambda: (None, 1024 if a[5] == 3936 else 0))
+hand = lambda t: L.stock_piece(w1, torch.zeros(768, 768), False, card(t, 6144))
+check("sizes checked by hand: the stock version is tried once per token count", [hand(3936), hand(3936), hand(4160)] == [1024, 1024, 0] and len(made) == count + 2, made[count:])
+check("and the plan of the kernels stays", L.plan(w1, w(768, 768), card(3936, 6144)).ours and len(made) == count + 2)
+L.PLANS.clear()
+check("the next process reads the stock result too", hand(3936) == 1024 and len(made) == count + 2)
+os.environ["P150A_LOKR_SIZES"] = "known"
+check("known: nothing is tried, no limit is reported", hand(3904) == 0 and len(made) == count + 2)
+del os.environ["P150A_LOKR_SIZES"]
+check("not on the card: nothing is tried", L.stock_piece(w1, torch.zeros(768, 768), False, torch.zeros(1, 3936, 6144, dtype=torch.bfloat16)) == 0 and len(made) == count + 2)
+check("part of a tile of tokens: nothing is tried", hand(3930) == 0 and len(made) == count + 2)
+L.Measure = before
 with L.forced(near):
     check("a forced plan wins", L.plan(w1, w(256, 128), card(64)) is near)
 print("checks", n, "failed", len(bad), bad[:4])

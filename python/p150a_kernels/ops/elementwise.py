@@ -1,5 +1,4 @@
 """Element-wise kernels: SiLU backward, residual, attention gate, SwiGLU, modulation. bf16 only. Steps that the stock version runs as several programs run in one program, and every step still rounds as before."""
-import math
 
 import torch
 
@@ -8,7 +7,7 @@ from ..config import Unsupported
 from ..runtime import launch as core
 
 SILU_BWD, SWIGLU, SWIGLU_BWD, GATE, GATE_BWD, GATED_ADD, MODULATE = range(7)
-# Way per formula. 0 calls the device functions of the stock operations in turn. 1 computes the same values in one SFPU function (not available for gated_add). Both are bit-identical to the stock version on the card; the faster one is listed (tests/card/card_elementwise.py)
+# Way per formula. 0 calls the device functions of the stock operations in turn. 1 computes the same values in one SFPU function. Both are bit-identical to the stock version on the card, except way 1 of gated_add; the faster one is listed (tests/card/card_elementwise.py)
 WAY = {SILU_BWD: 1, SWIGLU: 0, SWIGLU_BWD: 1, GATE: 0, GATE_BWD: 0, GATED_ADD: 0, MODULATE: 1}
 ROW_ADD_TILES = 512  # Size from which Kohaku-TT runs [.., T, C] + [1, C] in its own kernel (kMinTiles of ktt_binary). Below it the stock version adds on the FPU and the last digit differs
 
@@ -63,7 +62,8 @@ def gate_bwd(g, y, z, need=(True, True), *, way=None, block=0):
 
 
 def gated_add(h, g, z, *, way=None, block=0):
-    """h + g * z. g is (1, .., 1, C)."""
+    """h + g * z. g is (1, .., 1, C).
+    way 1 rounds the sum once, to nearest even, like a CPU. The stock sum (way 0, the default) rounds twice and always away from zero, which adds up over the residuals of a deep model."""
     return _run(GATED_ADD, [h, z], 1, way, block, [g])[0]
 
 
@@ -98,8 +98,8 @@ def _situ_check(x, up, gate, d=None):
         raise Unsupported("at least 2 dimensions and a width that is a multiple of 64")  # each half has to start at a tile
     if d is not None and tuple(d.shape) != (*x.shape[:-1], x.shape[-1] // 2):
         raise Unsupported("the gradient has to be half as wide as the input")
-    if not all(math.isfinite(v) and v > 0 for v in (up, gate)):
-        raise Unsupported("up and gate have to be positive")
+    if not all(2.0**-60 <= v <= 2.0**60 for v in (up, gate)):
+        raise Unsupported("up and gate have to be positive and between 2^-60 and 2^60")  # their reciprocals have to be normal fp32 numbers
 
 
 def situ(x, up=25.0, gate=4.0):

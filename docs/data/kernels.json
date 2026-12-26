@@ -7,175 +7,239 @@
    "kernel": "tile_map_gemm",
    "operation": "x @ W, head merge + 6144 -> 6144",
    "before": 1.6284,
-   "after": 1.3983
+   "after": 1.3983,
+   "date": "2026-12-25"
   },
   {
    "kernel": "sum_gemm",
    "operation": "base + LoRA up, 6144 -> 6144",
    "before": 2.2369,
-   "after": 1.7247
+   "after": 1.7247,
+   "date": "2026-12-25"
   },
   {
    "kernel": "multi_gemm",
    "operation": "two outputs, 6144 -> 1536 + 1536",
    "before": 1.1195,
-   "after": 0.7749
+   "after": 0.7749,
+   "date": "2026-12-25"
   },
   {
    "kernel": "lora_up_bwd",
    "operation": "LoRA up backward (dH, dB), N 6144",
    "before": 1.33,
-   "after": 0.3003
+   "after": 0.3003,
+   "date": "2026-12-25"
   },
   {
    "kernel": "lora_up_bwd",
    "operation": "LoRA up backward (dH, dB), N 16384",
    "before": 3.4819,
-   "after": 0.4876
+   "after": 0.4876,
+   "date": "2026-12-25"
   },
   {
    "kernel": "Down",
    "operation": "LoRA down forward + backward, 6144 -> 32",
    "before": 1.87,
-   "after": 0.7
+   "after": 0.7,
+   "date": "2026-12-25"
   },
   {
    "kernel": "Down",
    "operation": "LoRA down forward + backward, 16384 -> 32",
    "before": 5.01,
-   "after": 2.06
+   "after": 2.06,
+   "date": "2026-12-25"
   },
   {
    "kernel": "LoKrTile, mcast=True",
    "operation": "LoKr forward + backward, 6144 -> 6144",
-   "before": 10.9407,
-   "after": 2.6852
+   "before": 10.96,
+   "after": 2.533,
+   "date": "2026-12-26"
   },
   {
    "kernel": "LoKrTile, mcast=True",
    "operation": "LoKr forward + backward, 6144 -> 1536",
-   "before": 6.8162,
-   "after": 1.107
+   "before": 6.8,
+   "after": 1.068,
+   "date": "2026-12-26"
   },
   {
    "kernel": "LoKrTile",
    "operation": "LoKr forward + backward, 6144 -> 16384",
-   "before": 14.5892,
-   "after": 5.6554
+   "before": 14.546,
+   "after": 5.446,
+   "date": "2026-12-26"
   },
   {
    "kernel": "LoKrTile",
    "operation": "LoKr forward + backward, 16384 -> 6144",
-   "before": 14.2148,
-   "after": 5.0818
+   "before": 14.211,
+   "after": 5.004,
+   "date": "2026-12-26"
   },
   {
    "kernel": "LoKrTile, base=",
    "operation": "LoKr + base output, 768 x 2048 factor",
    "before": 2.365,
-   "after": 1.598
+   "after": 1.598,
+   "date": "2026-12-25"
   },
   {
    "kernel": "silu_bwd",
    "operation": "SiLU backward, width 16384",
    "before": 5.832,
-   "after": 1.585
+   "after": 1.585,
+   "date": "2026-12-25"
   },
   {
    "kernel": "gated_add",
    "operation": "h + g * z",
-   "before": 0.691,
-   "after": 0.445
+   "before": 0.686,
+   "after": 0.433,
+   "date": "2026-12-26"
+  },
+  {
+   "kernel": "gated_add, way=1",
+   "operation": "h + g * z, rounded once",
+   "before": 0.686,
+   "after": 0.464,
+   "date": "2026-12-26"
   },
   {
    "kernel": "gate_bwd",
    "operation": "y * sigmoid(z), backward",
    "before": 1.892,
-   "after": 0.728
+   "after": 0.728,
+   "date": "2026-12-25"
   },
   {
    "kernel": "swiglu",
    "operation": "silu(u) * v, forward",
    "before": 1.592,
-   "after": 1.032
+   "after": 1.032,
+   "date": "2026-12-25"
   },
   {
    "kernel": "swiglu_bwd",
    "operation": "silu(u) * v, backward",
    "before": 8.308,
-   "after": 2.137
+   "after": 2.137,
+   "date": "2026-12-25"
   },
   {
    "kernel": "modulate",
    "operation": "a * n + b",
    "before": 0.734,
-   "after": 0.377
+   "after": 0.377,
+   "date": "2026-12-25"
   },
   {
    "kernel": "scale_bwd",
    "operation": "backward of h + g * z",
    "before": 0.852,
-   "after": 0.52
+   "after": 0.52,
+   "date": "2026-12-25"
   },
   {
    "kernel": "scale_bwd",
    "operation": "backward of a * n + b",
    "before": 0.98,
-   "after": 0.523
+   "after": 0.523,
+   "date": "2026-12-25"
   },
   {
    "kernel": "situ",
    "operation": "SiTU, 16384 -> 8192, forward",
    "before": 10.55,
-   "after": 1.55
+   "after": 1.202,
+   "date": "2026-12-26"
   },
   {
    "kernel": "situ_bwd",
    "operation": "SiTU, backward",
-   "before": 23.303,
-   "after": 1.807
+   "before": 23.302,
+   "after": 1.38,
+   "date": "2026-12-26"
   },
   {
    "kernel": "attention_backward",
    "operation": "accurate backward, 24 heads x 128, 24 k/v heads",
    "before": 137.9,
-   "after": 71.2
+   "after": 71.2,
+   "date": "2026-12-25"
   },
   {
    "kernel": "attention_backward",
    "operation": "accurate backward, 48 heads x 128, 12 k/v heads",
    "before": 239.3,
-   "after": 134.8
+   "after": 134.8,
+   "date": "2026-12-25"
   },
   {
    "kernel": "retile.stack",
    "operation": "stack 6144 as 8 slices, bf16 -> fp32",
    "before": 1.4385,
-   "after": 0.3982
+   "after": 0.3982,
+   "date": "2026-12-25"
   },
   {
    "kernel": "retile.unstack",
    "operation": "unstack 8 slices, fp32 -> bf16",
    "before": 1.3927,
-   "after": 0.3525
+   "after": 0.3525,
+   "date": "2026-12-25"
   },
   {
    "kernel": "addcast.add",
    "operation": "bf16 + fp32, width 6144",
    "before": 0.6889,
-   "after": 0.4738
+   "after": 0.4738,
+   "date": "2026-12-25"
   },
   {
    "kernel": "addcast.add",
    "operation": "bf16 + fp32, width 16384",
    "before": 1.8065,
-   "after": 1.2274
+   "after": 1.2274,
+   "date": "2026-12-25"
   },
   {
    "kernel": "rotate.rotate",
    "operation": "rotary embedding, 48 heads x 128",
    "before": 3.9424,
-   "after": 0.7377
+   "after": 0.7377,
+   "date": "2026-12-25"
+  },
+  {
+   "kernel": "norm_rotate",
+   "operation": "RMSNorm + rotary embedding, 24 heads x 128",
+   "before": 0.618,
+   "after": 0.167,
+   "date": "2026-12-26"
+  },
+  {
+   "kernel": "norm_rotate_bwd",
+   "operation": "backward, 24 heads x 128",
+   "before": 0.752,
+   "after": 0.295,
+   "date": "2026-12-26"
+  },
+  {
+   "kernel": "norm_rotate",
+   "operation": "RMSNorm + rotary embedding, 48 heads x 128",
+   "before": 1.215,
+   "after": 0.352,
+   "date": "2026-12-26"
+  },
+  {
+   "kernel": "norm_rotate_bwd",
+   "operation": "backward, 48 heads x 128",
+   "before": 1.476,
+   "after": 0.535,
+   "date": "2026-12-26"
   }
  ]
 }

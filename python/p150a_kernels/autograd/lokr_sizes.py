@@ -61,34 +61,53 @@ def plan(w1, w2t, x):
 
 def stock_piece(w1, w2, turned, x):
     """Tokens the stock version can take at once for this size (0 = no limit). For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows)."""
+    (s, r), t = w2.shape[::-1], x.numel() // x.shape[-1]
     try:
-        return _find(w1, w2.shape[::-1], turned, w2.dtype, x).piece
+        way = _find(w1, (s, r), turned, w2.dtype, x)
+        if x.device.type != "tt" or not _by_hand(w1, s, r) or t % 32:
+            return way.piece
+        # The kernels were checked by hand for these sizes, the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
+        found = lambda: Plan(False, piece=Measure(*w1.shape, s, r, turned, t, x.device, dtype=x.dtype).stock()[1], note="only the stock version was tried")
+        return _stored("stock|" + _key(w1, s, r, turned, t, x), found, f"how many tokens the stock version takes at once: w1 8x8, w2 {r}x{s}, {t} tokens").piece
     except Unsupported:
         return 0
 
 
-def _find(w1, shape, turned, dtype, x):
-    (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
-    if (p, q) == (8, 8) and (s, r) in HAND:
-        idle = x.device.type == "tt" and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
-        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r and (s <= 768 or t <= 2048), supply=1 if idle else -1)  # for long tokens with S 2048 lokr_fused takes as long as the separate programs
-    if x.device.type != "tt":
-        return Plan(True, fused=True)
-    if s % 32 or r % 32 or t % 32 or max(p, q) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in config.BYTES:
-        raise Unsupported(f"LoKr size not supported: w1 {p}x{q}, w2 {r}x{s}, {t} tokens, {x.dtype}")
-    key = "%dx%d|%dx%d|%dx%d|%s|%d" % (*core.grid_key(), p, q, r, s, ("sr" if turned else "rs") + ("" if x.dtype == torch.bfloat16 else " fp32 x"), t)
+def _by_hand(w1, s, r):
+    return tuple(w1.shape) == (8, 8) and (s, r) in HAND
+
+
+def _key(w1, s, r, turned, t, x):
+    return "%dx%d|%dx%d|%dx%d|%s|%d" % (*core.grid_key(), *w1.shape, r, s, ("sr" if turned else "rs") + ("" if x.dtype == torch.bfloat16 else " fp32 x"), t)
+
+
+def _stored(key, find, what):
+    """The stored result for key. If there is none: find() on the card, once, and store it."""
     if key not in PLANS:
         if not PLANS:
             PLANS.update(_load(SHIPPED, False) | _load(FILE, True))
         if key not in PLANS:
             if os.environ.get("P150A_LOKR_SIZES") == "known":
                 raise Unsupported(f"LoKr size without a stored result: {key}")
-            print(f"p150a_kernels: checking a new LoKr size once: w1 {p}x{q}, w2 {r}x{s}, {t} tokens (messages about L1 size are expected here)", file=sys.stderr, flush=True)
+            print(f"p150a_kernels: checking {what} (messages about L1 size are expected here)", file=sys.stderr, flush=True)
             began = time.perf_counter()
-            PLANS[key] = Measure(p, q, s, r, turned, t, x.device, dtype=x.dtype).decide(_near(key))
+            PLANS[key] = find()
             print(f"p150a_kernels: {time.perf_counter() - began:.1f} s, {PLANS[key]}", file=sys.stderr, flush=True)
             _save(key, PLANS[key])
     return PLANS[key]
+
+
+def _find(w1, shape, turned, dtype, x):
+    (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
+    if _by_hand(w1, s, r):
+        idle = x.device.type == "tt" and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
+        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r and (s <= 768 or t <= 2048), supply=1 if idle else -1)  # for long tokens with S 2048 lokr_fused takes as long as the separate programs
+    if x.device.type != "tt":
+        return Plan(True, fused=True)
+    if s % 32 or r % 32 or t % 32 or max(p, q) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in config.BYTES:
+        raise Unsupported(f"LoKr size not supported: w1 {p}x{q}, w2 {r}x{s}, {t} tokens, {x.dtype}")
+    key = _key(w1, s, r, turned, t, x)
+    return _stored(key, lambda: Measure(p, q, s, r, turned, t, x.device, dtype=x.dtype).decide(_near(key)), f"a new LoKr size once: w1 {p}x{q}, w2 {r}x{s}, {t} tokens")
 
 
 def _near(key):

@@ -17,7 +17,7 @@ namespace p150a {
         constexpr Pattern patterns[] = {{"silu_bwd", 2, 0, 1}, {"swiglu", 2, 0, 1}, {"swiglu_bwd", 3, 0, 2}, {"gate", 2, 0, 1}, {"gate_bwd", 3, 0, 2}, {"gated_add", 2, 1, 1}, {"modulate", 1, 2, 1}};
         constexpr uint32_t depth = 4, cb_one = 3, cb_vector = 4, cb_out = 16, modulate = 6;
         // Configuration: formula, tile count, block (0 = automatic), way, wanted outputs (bits), width in tiles (with vector inputs)
-        //   Way 0 calls the device functions of the stock operations one after another. Way 1 computes the same values in one SFPU function (not available for gated_add)
+        //   Way 0 calls the device functions of the stock operations one after another. Way 1 computes the same values in one SFPU function. Only gated_add differs there: way 1 rounds the sum once, to nearest even (elementwise_row_compute.cpp)
         struct Each {
             uint32_t id, tiles, block, way, need, width, cores, base, extra, rows, columns, l1;
         };
@@ -28,7 +28,7 @@ namespace p150a {
             if (e.id >= std::size(patterns) || !e.tiles || e.way > 1) fail("unknown configuration");
             const Pattern& p = patterns[e.id];
             if (!e.need || e.need >> p.outputs) fail("wanted outputs do not match");
-            if (p.vectors ? !e.width || e.tiles % e.width || e.way > (e.id == modulate) : e.width != 0) fail("width or way does not match");
+            if (p.vectors ? !e.width || e.tiles % e.width : e.width != 0) fail("width does not match");
             if (!e.block) e.block = 8;
             e.cores = std::min(gx * gy, ceil_div(e.tiles, 4u)), e.base = e.tiles / e.cores, e.extra = e.tiles % e.cores;
             if (p.vectors) {  // Split down the columns like the stock operations, so each core reads only a few vector tiles

@@ -1,13 +1,13 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: library, device, grid, synchronize, storage_format, version, build_id, LIBRARY and the tile kernels addcast, retile, rotate, situ, softmax_bwd."""
+What the shared code uses from a backend: library, device, grid, synchronize, storage_format, version, build_id, LIBRARY and the tile kernels addcast, norm_rotate, retile, rotate, situ, softmax_bwd."""
 import hashlib
 import json
 import os
 
 import torch
 
-from .tiles import addcast, retile, rotate, situ, softmax_bwd  # noqa: F401
+from .tiles import addcast, norm_rotate, retile, rotate, situ, softmax_bwd  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIBRARY, BUILD, KERNELS = (os.path.join(HERE, f) for f in ("_p150a.so", "_build.json", "kernels"))  # all three are made by tools/build.sh

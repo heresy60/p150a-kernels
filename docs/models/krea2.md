@@ -2,46 +2,43 @@
 
 English | [한국어](krea2.ko.md)
 
-As of 2026-12-25. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA rank 32, LoKr factor 8, bfp8 base weights, 28 transformer blocks. Before = the same training script without the C++ kernels and without the functions that need no new device code. The Python tile kernels (`retile`, `addcast`, `rotate`) are on in both columns.
+As of 2026-12-26, version 0.3.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, bfp8 base weights, 28 transformer blocks. Stock operations = the same training script without the C++ kernels and without the functions that need no new device code. The Python tile kernels (`retile`, `addcast`, `rotate`) are on in both columns.
 
 ## Training step
 
-| Case | Before | After | Change | Speedup |
-|---|---:|---:|---:|---:|
-| LoRA 1024x1024 | 4.893 s | 3.469 s | -29.1% | 1.41x |
-| LoRA 512x512 | 1.323 s | 1.028 s | -22.3% | 1.29x |
-| LoKr 1024x1024 | 7.301 s | 4.454 s | -39.0% | 1.64x |
-| LoKr 512x512 | 2.042 s | 1.264 s | -38.1% | 1.62x |
+| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | 500-step training |
+|---|---|---|---|---:|---:|---:|---:|
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.494 s | 1.40x | 3.471 s |
+| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.991 s | 1.34x | 1.015 s |
+| Krea 2 | LoKr | factor 8 | 1024x1024 | 7.309 s | 4.377 s | 1.67x | 4.358 s |
+| Krea 2 | LoKr | factor 8 | 512x512 | 2.043 s | 1.202 s | 1.70x | 1.226 s |
+| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.567 s | 2.08x | - |
+| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.288 s | 2.06x | - |
+| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.627 s | 1.42x | - |
 
-Median of 30 steps (before: 10) after 6 warm-up steps. After = all kernels that apply and the functions without new device code, with `KTT_NORM_DYNAMIC=0`, and the attention in HiFi4 as described [below](#attention-in-hifi4). The card lowers its clock when it gets hot, which changes the step time by 1 to 2%.
+- **Stock operations** and **With the kernels**: one image with 64 text tokens, two runs of each in turns. Medians of 10 and 30 steps, without the first 6 steps of every run.
+- **500-step training**: median without the first 10 steps. 26 images, each caption padded only to its own multiple of 32 tokens, gradients checked for `inf` in every step. Not run for factor 16 and factor 4.
+- With the kernels = all kernels that apply, the functions without new device code, the attention in HiFi4 as described [below](#attention-in-hifi4), `gated_add` with `way=1`, and the time embedding and modulation values computed in HiFi4. `KTT_NORM_DYNAMIC=0` in all columns.
+- With the kernels the card runs at 1,140 to 1,340 MHz instead of 1,350 MHz, which costs part of the gain: [clock and power](../results.md#clock-and-power).
+- Factor 4 was run with every block checkpointed, and was not measured at 1024x1024.
+- At 1024x1024 the stock operations do not fit in L1 with factor 16 and were run in pieces.
+- Factor 16 is not faster than factor 8, although it needs less arithmetic: with a larger w1 less L1 is left, so the fused backward (`mcast=True`) reads the upstream gradient from DRAM more often.
 
 ## Card memory
 
-Peak during a step with the kernels, same setup as above. The card has 31.58 GiB.
+Peak during a step. The card has 31.58 GiB.
 
-| Case | Peak | Free | Used |
-|---|---:|---:|---:|
-| LoRA 1024x1024 | 23.73 GiB | 7.85 GiB | 75% |
-| LoRA 512x512 | 19.22 GiB | 12.36 GiB | 61% |
-| LoKr 1024x1024 | 25.34 GiB | 6.24 GiB | 80% |
-| LoKr 512x512 | 22.25 GiB | 9.33 GiB | 70% |
+| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | With the kernels, longest caption | Free |
+|---|---|---|---|---:|---:|---:|---:|
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 24.15 GiB | 23.31 GiB | 25.74 GiB | 5.84 GiB |
+| Krea 2 | LoRA | rank 32 | 512x512 | 20.72 GiB | 19.07 GiB | 20.43 GiB | 11.15 GiB |
+| Krea 2 | LoKr | factor 8 | 1024x1024 | 26.05 GiB | 24.95 GiB | 27.57 GiB | 4.01 GiB |
+| Krea 2 | LoKr | factor 8 | 512x512 | 24.31 GiB | 22.10 GiB | 23.87 GiB | 7.71 GiB |
+| Krea 2 | LoKr | factor 16 | 1024x1024 | 24.13 GiB | 23.46 GiB | - | 8.12 GiB |
+| Krea 2 | LoKr | factor 16 | 512x512 | 22.95 GiB | 20.69 GiB | - | 10.89 GiB |
+| Krea 2 | LoKr | factor 4 | 512x512 | 30.01 GiB | 29.25 GiB | - | 2.33 GiB |
 
-## LoKr factor
-
-One training step with the kernels off and on. Same model and settings as above.
-
-| Factor | Resolution | Before | After | Change |
-|---|---|---:|---:|---:|
-| 4 | 512x512 | 2.306 s | 1.693 s | -26.6% |
-| 8 | 512x512 | 2.042 s | 1.264 s | -38.1% |
-| 8 | 1024x1024 | 7.301 s | 4.454 s | -39.0% |
-| 16 | 512x512 | 2.653 s | 1.367 s | -48.5% |
-| 16 | 1024x1024 | 9.662 s | 4.802 s | -50.3% |
-
-- Factor 4 and 16 are medians or means of 5 to 13 steps from short runs. Factor 4 was run with every block checkpointed, and was not measured at 1024x1024.
-- The factor 8 rows include `attention_backward` and the attention in HiFi4, which were added later. The rows of factor 4 and 16 do not, so their times cannot be compared directly.
-- At 1024x1024 the stock operations do not fit in L1 with factor 16 and were run in pieces.
-- Factor 16 is not faster than factor 8 yet, although it needs less arithmetic: with a larger w1 less L1 is left, so the fused backward (`mcast=True`) reads the upstream gradient from DRAM more often.
+The first two columns are the same image with 64 text tokens. The longest caption of our training images has 96. Free is counted from the highest value of the row.
 
 ## Accuracy
 
@@ -55,6 +52,8 @@ Relative L2 error of the adapter gradients against an fp32 CPU reference, median
 | LoKr W1 | 0.86% / 1.63% | 2.09% / 2.88% | 2.09% / 2.99% |
 
 The smallest cosine similarity with the kernels is 0.99925. Two parts of the model are not in this table: one block whose attention backward uses fp32 formulas (now `attention_backward`), and the text layers, which keep the stock operations. The bit-identical kernels in the README table add no error at all. The table was measured in HiFi2 and without the functions that need no new device code. With them the medians change by less than 0.01 percentage points.
+
+The tables on this page are older than `gated_add` with `way=1` and the modulation values in HiFi4. We checked these two on the whole model (LoRA rank 32, 512x512, 26 images, CPU fp32 reference). The median error of the adapter gradients fell from 7.1% to 5.9% in the last 7 blocks and from 7.4% to 6.4% in the 7 blocks before them. In the earlier blocks the error varies too much between images (5% to over 200%) to tell: it fell in 11 of the 26 images.
 
 ## Attention in HiFi4
 

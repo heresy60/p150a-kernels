@@ -10,11 +10,21 @@ namespace {
     volatile tt_l1_ptr uint32_t* word(uint32_t a) {
         return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(a);
     }
-    void zero(uint32_t a, uint32_t bytes) {
-        for (uint32_t i = 0; i < bytes / 4; ++i) {
-            word(a)[i] = 0;
+    // Zero tiles of one block. Written word by word, the padding of the last row of cores took longer than its share of the product, so only the first one is written and the NoC copies it.
+    // One object per block: the compute kernel frees the tiles afterwards. The caller waits with noc_async_read_barrier before it pushes the block.
+    struct Zeros {
+        uint32_t from = 0;
+        void fill(uint32_t to, uint32_t bytes) {
+            if (from) {
+                noc_async_read(get_noc_addr(from), to, bytes);
+                return;
+            }
+            for (uint32_t i = 0; i < bytes / 4; ++i) {
+                word(to)[i] = 0;
+            }
+            from = to;
         }
-    }
+    };
 }  // namespace
 
 // The gather runs in rounds (receive buffer = members * cr tiles). When the owner has emptied a round it tells everyone, and only then do the senders send the next round.
@@ -53,11 +63,12 @@ void kernel_main() {
 #ifdef SENDER
         const uint32_t base = get_write_ptr(cb);
         uint32_t to = base;
+        Zeros zeros;
         for (uint32_t m = 0; m < m_n; ++m) {
             for (uint32_t i = 0; i < kb; ++i, to += tile) {
                 const uint32_t k = k0 + b * kb + i;
                 if (k >= k_end) {
-                    zero(to, tile);
+                    zeros.fill(to, tile);
                 } else {
                     noc_async_read_page(kind ? (k / k2 * m_n + m) * k2 + k % k2 : k * m_n + m, a, to);
                 }
@@ -110,12 +121,13 @@ void kernel_main() {
     for (uint32_t b = 0; b < blocks; ++b) {
         cb_reserve_back(cb, block);
         uint32_t to = get_write_ptr(cb);
+        Zeros zeros;
         for (uint32_t i = 0; i < kb; ++i) {
             const uint32_t k = k0 + b * kb + i;
             for (uint32_t j = 0; j < bn; ++j, to += tile) {
                 const uint32_t n = n0 + j;
                 if (k >= k_end || n >= n_n) {
-                    zero(to, tile);
+                    zeros.fill(to, tile);
                 } else {
                     noc_async_read_page(kind ? (k / k2 * n_n + n) * k2 + k % k2 : k * n_n + n, b_in, to);
                 }

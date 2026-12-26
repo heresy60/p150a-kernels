@@ -1,6 +1,8 @@
 // Formulas that use one vector for every row. PATTERN 5 gated_add: h + g * z,  6 modulate: a * n + b
 // The stock steps round differently. The product (vector first) is a TT-NN bf16 product, so nearest even; adding h is an FPU addition; adding b is ktt_binary of Kohaku-TT, which adds in fp32 and lets the packer reduce to bf16.
-// WAY 0 of modulate adds in a 32-bit DST and reduces in the packer like ktt_binary (only the product is rounded explicitly to nearest even). WAY 1 does everything in one SFPU function in a 16-bit DST. gated_add only has the 16-bit DST.
+// WAY 0 of modulate adds in a 32-bit DST and reduces in the packer like ktt_binary (only the product is rounded explicitly to nearest even). WAY 1 does everything in one SFPU function in a 16-bit DST. gated_add always uses the 16-bit DST.
+// WAY 1 of gated_add is the only one whose bits differ from the stock steps. The FPU cuts the smaller operand to three bits below the last digit of the larger one, rounds, adds and rounds again, both times with
+// halves away from zero, so a sum goes up from 0.4375 of its last digit instead of 0.5 and a long chain of residuals drifts away from zero. WAY 1 adds on the SFPU and rounds once, to nearest even, like a CPU.
 #include <cstdint>
 
 #include "api/compute/bcast.h"
@@ -9,8 +11,24 @@
 #include "api/compute/eltwise_binary_sfpu.h"
 #include "api/compute/tile_move_copy.h"
 
-#if PATTERN == 6 && WAY == 1 && defined(TRISC_MATH)
+#if WAY == 1 && defined(TRISC_MATH)
 namespace ckernel::sfpu {
+#if PATTERN == 5
+    // DST: at = z, vg = g, ah = h -> at = h + g * z
+    template <int ITERATIONS>
+    inline void gated_add_rows(const uint32_t at, const uint32_t vg, const uint32_t ah) {
+        constexpr uint32_t row = 32;  // rows of one tile as seen by sfpi
+        for (int d = 0; d < ITERATIONS; ++d) {
+            sfpi::vFloat z = sfpi::dst_reg[at * row], g = sfpi::dst_reg[vg * row];
+            sfpi::vFloat p = float32_to_bf16_rne(g * z);
+            v_if(g == 0 || z == 0) { p = 0.0f; }
+            v_endif;
+            sfpi::vFloat h = sfpi::dst_reg[ah * row];
+            sfpi::dst_reg[at * row] = float32_to_bf16_rne(p + h);
+            sfpi::dst_reg++;
+        }
+    }
+#else
     // DST: at = n, va = a, vb = b -> at = a * n + b
     template <int ITERATIONS>
     inline void modulate_rows(const uint32_t at, const uint32_t va, const uint32_t vb) {
@@ -25,6 +43,7 @@ namespace ckernel::sfpu {
             sfpi::dst_reg++;
         }
     }
+#endif
 }  // namespace ckernel::sfpu
 #endif
 
@@ -32,14 +51,15 @@ namespace {
     constexpr uint32_t cb_in = 0, cb_vector = 4, cb_out = 16;
     constexpr uint32_t cb_x = PATTERN == 5 ? 1 : 0;                       // the tensor that the vector multiplies
     constexpr bool wide = PATTERN == 6 && WAY == 0;                       // 32-bit DST: 4 tiles per half, otherwise 8
-    constexpr uint32_t group = wide ? 3 : PATTERN == 6 ? 6 : 7, spread = group;  // the other slots hold the broadcast vector
+    constexpr bool once = PATTERN == 5 && WAY == 1;                       // h needs slots too
+    constexpr uint32_t group = wide || once ? 3 : PATTERN == 6 ? 6 : 7, spread = once ? 2 * group : group;  // the other slots hold the broadcast vector
 
-    // DST 0.. = the next n tiles of the CB. Popped one at a time, so it never wraps at the end of the CB
-    ALWI void take(uint32_t cb, uint32_t n) {
+    // DST at.. = the next n tiles of the CB. Popped one at a time, so it never wraps at the end of the CB
+    ALWI void take(uint32_t cb, uint32_t n, uint32_t at = 0) {
         copy_init(cb);
         cb_wait_front(cb, n);
         for (uint32_t k = 0; k < n; ++k) {
-            copy_tile(cb, 0, k);
+            copy_tile(cb, 0, at + k);
             cb_pop_front(cb, 1);
         }
     }
@@ -68,7 +88,13 @@ void kernel_main() {
         tile_regs_acquire();
         take(cb_x, n);
         spread_row(cb_vector, spread);
-#if PATTERN == 5
+#if PATTERN == 5 && WAY == 1
+        take(cb_in, n, group);
+        mul_binary_tile_init();
+        for (uint32_t k = 0; k < n; ++k) {
+            MATH((SFPU_BINARY_CALL(DST_SYNC_MODE, DST_ACCUM_MODE, gated_add_rows, (8), k, spread, group + k, VectorMode::RC)));
+        }
+#elif PATTERN == 5
         scale(n);
         cb_wait_front(cb_in, n);
         add_reuse_dest_init<EltwiseBinaryReuseDestType::DEST_TO_SRCA>(cb_in);

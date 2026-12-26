@@ -6,7 +6,7 @@
 
 | 위치 | 하는 일 |
 |---|---|
-| `python/p150a_kernels/ops/` | 커널 호출과 입력 검사. `gemm`(행렬곱), `lokr`, `lora`, `elementwise`(원소별 계산), `norm`(bf16 RMSNorm) |
+| `python/p150a_kernels/ops/` | 커널 호출과 입력 검사. `gemm`(행렬곱), `lokr`, `lora`, `elementwise`(원소별 계산), `norm`(bf16 RMSNorm, 로터리까지 묶은 RMSNorm), `attention`(정밀한 역전파) |
 | `python/p150a_kernels/autograd/` | 기울기 연결. 무엇을 저장하고 어떤 순서로 미분하는지. `kept`는 순전파 출력을 남겨 재계산을 건너뛰는 층, `cut`은 앞쪽 토큰을 떼는 자르기 |
 | `python/p150a_kernels/backends/` | `registry.py`가 백엔드를 고른다. `kohakutt/`에 Kohaku-TT와 닿는 파이썬과 빌드 결과가 모두 있다 |
 | `python/p150a_kernels/reference/` | 정답 식, 시험 사례, 합격 기준. torch만 쓴다 |
@@ -25,9 +25,9 @@
 4. 카드 커널이 DRAM의 타일을 직접 읽어 계산하고 결과를 쓴다. 입력은 줄과 열마다 코어 하나가 읽어 나머지에 나눠 준다.
 
 ## 정밀도 규칙
-- 계산 정밀도(기본 HiFi2, fp32 누산)와 반올림하는 자리는 기본 연산과 같게 둔다. 낮추는 선택지는 없다.
+- 계산 정밀도(기본 HiFi2, fp32 누산)와 반올림하는 자리는 기본 연산과 같게 둔다. 낮추는 선택지는 없다. `gated_add`의 `way=1`은 합을 두 번이 아니라 CPU처럼 한 번만 반올림한다.
 - K 누산 블록(`kb`)이 다르면 더하는 순서가 달라져 끝자리가 바뀐다. `auto`는 모양마다 처음 한 번 기본 연산과 비트를 비교해 같은 `kb`를 찾고, 없으면 기본 연산을 쓴다.
-- 비트가 같을 수 없는 커널(`LoKrTile`의 dW1과 dW2, `lora_up_bwd`)은 fp64 정답과 비교한 오차가 기본 연산보다 커지지 않는지 시험한다.
+- 비트가 같을 수 없는 커널(`LoKrTile`의 dW1과 dW2, `lora_up_bwd`, `attention_backward`)은 fp64 정답과 비교한 오차가 기본 연산보다 커지지 않는지 시험한다.
 
 ## 백엔드 경계
 - 공용 코드는 `registry.backend()`가 준 모듈의 정해진 함수만 쓴다. 공용 C++는 Kohaku-TT 헤더 없이 컴파일된다.

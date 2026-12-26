@@ -8,6 +8,10 @@ Product names are used only to say what the software runs on and what was measur
 Parts of the GEMM engine are adapted from Kohaku-TT's ktt_gemm (Apache License 2.0) and were modified:
 the plan rules, the multicast order and the accumulation order in cpp/ops/gemm/gemm.cpp and
 cpp/ops/gemm/kernels/{gemm_compute,gemm_a_writer,gemm_w_reader}.cpp.
+The vector functions of the SiTU kernel (python/p150a_kernels/backends/kohakutt/tiles/situ.py) are adapted
+from TT-Metalium's ckernel_sfpu_tanh.h, ckernel_sfpu_exp.h, ckernel_sfpu_recip.h and ckernel_sfpu_binary.h
+(Apache License 2.0, Copyright Tenstorrent USA, Inc. and Jason Davies) and were modified: constants are
+loaded once per face, the divisor is constant, and consecutive steps share one loop.
 The rounding order of the element-wise kernels reproduces the one of Kohaku-TT and TT-NN so that the
 results stay bit-identical.
 

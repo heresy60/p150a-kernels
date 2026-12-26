@@ -6,7 +6,7 @@ English | [한국어](architecture.ko.md)
 
 | Path | Purpose |
 |---|---|
-| `python/p150a_kernels/ops/` | Kernel calls and input checks: `gemm` (matrix multiplications), `lokr`, `lora`, `elementwise`, `norm` (RMSNorm on bf16) |
+| `python/p150a_kernels/ops/` | Kernel calls and input checks: `gemm` (matrix multiplications), `lokr`, `lora`, `elementwise`, `norm` (RMSNorm on bf16, RMSNorm with rotary embedding), `attention` (accurate backward) |
 | `python/p150a_kernels/autograd/` | Gradients: what is saved and in which order it is differentiated. `kept` holds layers that keep forward outputs to skip recomputation, `cut` the slice that drops leading tokens |
 | `python/p150a_kernels/backends/` | `registry.py` selects a backend. `kohakutt/` holds all Python that touches Kohaku-TT, and the build output |
 | `python/p150a_kernels/reference/` | Reference formulas, test cases and pass criteria, written with torch only |
@@ -25,9 +25,9 @@ English | [한국어](architecture.ko.md)
 4. The device kernels read tiles from DRAM, calculate and write the result. One core per row or column reads an input and multicasts it to the others.
 
 ## Precision rules
-- The math fidelity (HiFi2 by default, fp32 accumulation) and the places where values are rounded are the same as in the stock operations. There is no option that lowers them.
+- The math fidelity (HiFi2 by default, fp32 accumulation) and the places where values are rounded are the same as in the stock operations. There is no option that lowers them. `gated_add` with `way=1` rounds the sum once instead of twice, like a CPU.
 - A different K block (`kb`) changes the order of summation and therefore the last digits. `auto` compares the bits with the stock operation once per shape, keeps the `kb` that matches, and uses the stock operation if none does.
-- Kernels that cannot be bit-identical (dW1 and dW2 of `LoKrTile`, `lora_up_bwd`) are tested against fp64: their error must not exceed that of the stock operations.
+- Kernels that cannot be bit-identical (dW1 and dW2 of `LoKrTile`, `lora_up_bwd`, `attention_backward`) are tested against fp64: their error must not exceed that of the stock operations.
 
 ## Backend boundary
 - Shared code only uses a fixed set of functions of the module that `registry.backend()` returns. The shared C++ code compiles without Kohaku-TT headers.
