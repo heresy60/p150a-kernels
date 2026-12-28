@@ -1,4 +1,4 @@
-"""Copies the LoKr sizes found by tests/card/card_lokr_sizes.py into the package: ship_lokr_sizes.py FOUND.json. Existing entries of other sizes stay."""
+"""Copies the LoKr sizes found by tools/choose_lokr_sizes.py or tests/card/card_lokr_sizes.py into the package: ship_lokr_sizes.py FOUND.json. Existing entries of other sizes stay."""
 import json
 import os
 import sys

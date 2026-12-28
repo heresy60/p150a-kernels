@@ -13,6 +13,7 @@ The result is stored in a file (FILE), so the next run takes the same path even 
 P150A_LOKR_SIZES=known refuses every size without a stored result instead of checking it. P150A_LOKR_FILE changes FILE."""
 import json
 import os
+import statistics
 import sys
 import time
 from contextlib import contextmanager
@@ -110,7 +111,7 @@ def _find(w1, shape, turned, dtype, x):
     (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
     if _by_hand(w1, s, r, x):
         idle = x.device.type == "tt" and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
-        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r and (s <= 768 or t <= 2048), supply=1 if idle else -1)  # for long tokens with S 2048 lokr_fused takes as long as the separate programs
+        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r, supply=1 if idle else -1)
     if x.device.type != "tt":
         return Plan(True, fused=True)
     _acceptable(w1, s, r, t, dtype, x)
@@ -173,7 +174,7 @@ def relative(got, want):
 
 
 class Measure:
-    """Everything that touches the card for one size. decide() holds the rules and only uses run, seconds, stock and errors, so it can be tested without a card."""
+    """Everything that touches the card for one size. decide() holds the rules and only uses run, rounds, stock and errors, so it can be tested without a card."""
 
     def __init__(self, p, q, s, r, contiguous, t, device, seed=33, dtype=torch.bfloat16):
         self.p, self.q, self.s, self.r, self.t, self.first = p, q, s, r, t, s < r
@@ -222,28 +223,44 @@ class Measure:
                 out = mm_mix(g, w2t.t(), w1, q=self.p, flip=True, save_z=True, **k)[0] if self.first else mm_mix(mix(g, w1, flip=True), w2t.t(), q=self.q, **k)
             return out.cpu()
 
-    def seconds(self, value, part):
-        """Time of one forward (part 0, 'add' with a base output) or backward (part 1)."""
+    ROUNDS, CALLS = 5, 4  # how often every candidate is timed, and with how many calls each time
+
+    def rounds(self, ways, part):
+        """Seconds per call of these plans, one list per round. They run in turns and every other round backwards, so that a slow drift of the card hits all of them. part: 0 forward, 'add' forward with a base output, 1 backward."""
         from .lokr import LoKrTile
 
-        sync, n = registry.backend().synchronize, 6
-        with own_graph(), forced(value):
-            x, w1, w2, w2t = self._leaves()
-            args = (x, w1, w2t, self.first, self.up_p, self.up_q, self.mask, True)
-            base = (self.g,) if part == "add" else ()
-            y = LoKrTile.apply(*args, *base)
-            step = (lambda: LoKrTile.apply(*args, *base)) if part != 1 else (lambda: torch.autograd.grad(y, (x, w1, w2), self.g, retain_graph=True))
-            step()
-            best = None
-            for _ in range(3):
-                sync()
-                began = time.perf_counter()
-                for _ in range(n):
-                    step()
-                sync()
-                took = (time.perf_counter() - began) / n
-                best = took if best is None else min(best, took)
-        return best
+        sync, steps, out = registry.backend().synchronize, [], []
+        base = (self.g,) if part == "add" else ()
+        with own_graph():
+            for way in ways:
+                x, w1, w2, w2t = self._leaves()
+                args = (x, w1, w2t, self.first, self.up_p, self.up_q, self.mask, True, *base)
+                with forced(way):
+                    y = LoKrTile.apply(*args)
+                steps.append((lambda args=args: LoKrTile.apply(*args)) if part != 1 else (lambda y=y, leaves=(x, w1, w2): torch.autograd.grad(y, leaves, self.g, retain_graph=True)))
+            for n in range(-1, self.ROUNDS):  # the first round compiles the programs and does not count
+                took = {}
+                for i in range(len(ways))[:: -1 if n % 2 else 1]:
+                    with forced(ways[i]):
+                        sync()
+                        began = time.perf_counter()
+                        for _ in range(self.CALLS):
+                            steps[i]()
+                        sync()
+                        took[i] = (time.perf_counter() - began) / self.CALLS
+                if n >= 0:
+                    out.append([took[i] for i in range(len(ways))])
+        return out
+
+    def fastest(self, ways, part, keep=None):
+        """The plan with the smallest median time. keep: the choice so far. It is only given up for a plan that was faster in every round."""
+        if len(ways) == 1:
+            return ways[0]
+        rounds = self.rounds(ways, part)
+        best = min(range(len(ways)), key=lambda i: statistics.median(r[i] for r in rounds))
+        if keep in ways and not all(r[best] < r[ways.index(keep)] for r in rounds):
+            return keep
+        return ways[best]
 
     def stock_forward(self, x, w1, w2t, piece):
         from ..reference.lokr import stacked
@@ -278,7 +295,8 @@ class Measure:
             self.true = [(w1 @ z).flatten(-2)[None], (u @ w2).flatten(-2)[None], torch.einsum("tpr,tqr->pq", g, z), u.flatten(0, 1).t() @ x.flatten(0, 1)]
         return [float("inf") if v is None else relative(v, w) for v, w in zip(got, self.true)]
 
-    def decide(self, near=None):
+    def decide(self, near=None, keep=None):
+        """The plan for this size. near: the plan of a similar token count, taken over without timing if it passes. keep: the choice so far, see fastest()."""
         exact, piece = self.stock(exact=True)
         if exact is None:
             return Plan(False, note="the stock operations do not fit in L1 even in pieces, so there is nothing to compare with")
@@ -312,15 +330,15 @@ class Measure:
             bits.append(bool(found))
         if not all(options):
             return Plan(False, piece=piece, note="no accumulation block is as accurate as the stock version")
-        kb = min(options[0], key=lambda v: self.seconds(Plan(True, v, options[1][0]), 0)) if len(options[0]) > 1 else options[0][0]
-        back = min(options[1], key=lambda v: self.seconds(Plan(True, kb, v), 1)) if len(options[1]) > 1 else options[1][0]
+        kb = self.fastest([Plan(True, v, options[1][0]) for v in options[0]], 0, keep and Plan(True, keep.kb, options[1][0])).kb
+        back = self.fastest([Plan(True, kb, v) for v in options[1]], 1, keep and Plan(True, kb, keep.kb_back)).kb_back
         tries = [Plan(True, kb, back, True, supply=v) for v in (-1, 1)] + [Plan(True, kb, back)]
         ways = [v for v in tries if (not v.fused or not self.first and (not bits[1] or same(1, None, v.supply))) and passes(v, bits)]
         if not ways:
             return Plan(False, piece=piece, note="the backward does not fit in L1 or its gradients are less accurate than those of the stock version")
-        best = min(ways, key=lambda v: self.seconds(v, 1)) if len(ways) > 1 else ways[0]
+        best = self.fastest(ways, 1, keep and keep._replace(add=True, piece=0, note=""))
         note = "" if all(bits) else "judged by the error against fp64, not by bits: " + ", ".join(n for n, b in zip(("y", "dX"), bits) if not b)
-        return best._replace(add=self._adds(best), piece=piece, note=note)
+        return best._replace(add=self._adds(best, keep), piece=piece, note=note)
 
     def loose(self, allowed):
         """Limits for sums grouped differently from the stock version: three standard deviations of the ratio of two error norms over p*q values."""
@@ -337,13 +355,13 @@ class Measure:
                 raise
             return None
 
-    def _adds(self, value):
+    def _adds(self, value, keep):
         """Adding the base output inside the kernel for this size: same bits as adding separately, and not slower. It only takes a bf16 base."""
         if self.x.dtype != torch.bfloat16:
             return False
         one, two = value._replace(add=True), value._replace(add=False)
         got = self._try(lambda: self.run(one, base=True))
-        return got is not None and torch.equal(got[0], self.run(two, base=True)[0]) and self.seconds(one, "add") <= self.seconds(two, "add")
+        return got is not None and torch.equal(got[0], self.run(two, base=True)[0]) and self.fastest([one, two], "add", keep and value._replace(add=keep.add)).add
 
 
 @contextmanager

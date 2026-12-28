@@ -20,7 +20,7 @@ Median time of one training step on one p150a with 110 cores and batch 1, versio
 - **With the kernels** includes the [attention backward on rings](docs/results.md#attention-backward-on-rings), which is off by default.
 - **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that we did not train with this version and setting.
 - The multicasts were fixed after these measurements ([Limits](#limits)). We measured six of the settings again, and their step times changed by less than 1%.
-- Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again.
+- Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again. Version 0.4.3 changes one of them: a step of Krea 2 with LoKr factor 8 at 1024 takes about 15 ms less than in the table (44 steps with one image, old and new in turns).
 - Pauses to cool the card are not counted. With the kernels the card lowers its clock: [clock and power](docs/results.md#clock-and-power).
 
 **Test environment**
@@ -180,7 +180,7 @@ Inputs a kernel cannot handle are refused with `Unsupported` before anything rea
 | bf16 | 90 wrong of 7,025 | 0 of 74,380 |
 | fp32 | 3 wrong of 8,500 | 0 of 8,505 |
 
-A training run gave bit-identical losses and weights with and without the setting, at the same speed. We do not know the cause. Set the variable before `kohakutt` is imported, and check the loss for `inf` during training.
+A training run gave bit-identical losses and weights with and without the setting, at the same speed. We do not know the cause. Set the variable before `kohakutt` is imported, and check the loss for `inf` during training. `tests/run.sh card` sets it too. The card tests up to version 0.4.2 do not, so their `norm_rotate` can fail once in a while because the stock result it compares with is wrong. Run them with `KTT_NORM_DYNAMIC=0 tests/run.sh card`.
 
 ## Limits
 - Verified on the p150a only. The core grid and the free L1 are read from the device, but the element-wise kernels reproduce the rounding of this card. Run the tests first on any other card.
@@ -188,7 +188,6 @@ A training run gave bit-identical losses and weights with and without the settin
 - Run one program at a time on the card. Stopping a running program with `SIGKILL` can leave the card in need of a reset.
 - **Not measured.** Training to the end in HiFi4 (we ran 5 to 16 steps, with Krea 2 LoKr factor 8 and MOSS-Image LoRA rank 32), training to the end with a LoRA rank other than 32, and the attention rings, the new ranks and the higher fidelities on 120 cores. LoKr was only measured with a full w2.
 - **Image quality.** We compared images from trainings with two seeds. Trainings differ a lot from one another, and we saw no consistent difference caused by the kernels.
-- **LoKr sizes of width 3840, 4096 and 4608.** Since 0.4.1 `lokr_fused` accepts all of them. 22 of the stored choices in `configs/lokr/` were made before that and still use separate programs. Their results are correct, but most of them could be faster ([docs/results.md](docs/results.md#lokr-sizes-of-other-widths)). We plan to choose them again in a later version.
 - **Card stops up to version 0.3.2.** The card can stop responding during LoKr training (`device timeout in fetch queue wait`) and then needs a reset. We saw this three times in Krea 2 LoKr training at 512x512, in steps 19, 20 and 747. The third time we read the state of the cores: all of them were in `lokr_fused`, and three of its multicasts were stuck. The likely cause is a documented hardware bug of Blackhole with multicasts that reserve their path, but this is not proven. Version 0.4.0 follows the rules that avoid the bug ([details](docs/architecture.md#multicasts)). In a test that only repeats this backward, the old kernel stopped once in about 197,000 calls, and the fixed one ran 1,401,000 calls without a stop. As the old kernel stopped only once, there is still a chance of about 12% that this was luck (calculated). Save checkpoints regularly.
 
 ## License

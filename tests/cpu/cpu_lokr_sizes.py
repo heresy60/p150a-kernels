@@ -57,6 +57,11 @@ class Fake(L.Measure):
     def errors(self, got):
         return [float("inf") if v is None else v.item() for v in got]
 
+    noise = ((), (), ())  # per round: what is added to the time of each candidate
+
+    def rounds(self, ways, part):
+        return [[self.seconds(v, part) + (extra[i] if i < len(extra) else 0) for i, v in enumerate(ways)] for extra in self.noise]
+
     def seconds(self, v, part):
         if part == "add":
             return self.adds[v.add]
@@ -116,6 +121,17 @@ check("a forward block that does not fit is skipped", (d.kb, d.kb_back) == (4, 4
 f = Fake(match=((8,), (2,)), fits=(8, 2))
 d = f.decide()
 check("a backward block that does not fit is skipped", (d.kb, d.kb_back) == (8, 2), d)
+f = Fake(times={("fused", True): 0.9, "idle": 5})
+f.noise = ((0.5,), (), ())
+check("one slow round does not change the choice", f.decide().fused)
+old = L.Plan(True, 8, 4)
+check("the choice so far stays if another one is not faster in every round", not f.decide(keep=old).fused)
+f.noise = ((), (), ())
+check("and goes if another one is", f.decide(keep=old).fused)
+f = Fake(match=((2, 4, 8), (1, 2, 4)), times={(0, 4): 0.9, (1, 2): 0.9}, add=(0.9, 1))
+f.noise = ((), (0, 0.5), (0.5, 0, 0))
+d, e = f.decide(), f.decide(keep=L.Plan(True, 8, 4, add=True))
+check("the same for the blocks and the addition", (d.kb, d.kb_back, d.add) == (4, 2, False) and (e.kb, e.kb_back) == (8, 4), (d, e))
 f = Fake()
 near = L.Plan(True, 8, 4, True, False, 96)
 d = f.decide(near)
@@ -130,7 +146,7 @@ w1, x = torch.zeros(8, 8), torch.zeros(1, 4160, 8 * 768, dtype=torch.bfloat16)
 w = lambda s, r: torch.zeros(r, s).t()
 check("Krea 2 factor 8", L.plan(w1, w(768, 768), x) == L.Plan(True, 12, 12, True) and L.plan(w1, w(768, 192), x) == L.Plan(True, 12, 3, True) and L.plan(w1, w(768, 2048), x) == L.Plan(True, 12, 8, False))
 long, short = (torch.zeros(1, t, 8 * 2048, dtype=torch.bfloat16) for t in (4160, 1088))
-check("Krea 2 factor 8 ff.down", L.plan(w1, w(2048, 768), long) == L.Plan(True, 8, 12, False) and L.plan(w1, w(2048, 768), short) == L.Plan(True, 8, 12, True))
+check("Krea 2 factor 8 ff.down", L.plan(w1, w(2048, 768), long) == L.Plan(True, 8, 12, True) and L.plan(w1, w(2048, 768), short) == L.Plan(True, 8, 12, True))
 
 
 class Card(torch.Tensor):  # looks like a card tensor

@@ -9,6 +9,7 @@ if [ "$1" = cpu ]; then
   $PY -B tests/regression/bitcompare.py --selftest > $L/bitcompare.log 2>&1 & p[${#p[@]}]="$! bitcompare"
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
 [ "$1" = card ] || { echo "cpu | card"; exit 2; }
+export KTT_NORM_DYNAMIC=${KTT_NORM_DYNAMIC:-0}  # the setting the README recommends: without it the stock norm, with which some tests compare, sometimes returns a wrong row
 export PYTHONPATH=$R/python P150A_LOKR_FILE=$(realpath -m $L)/lokr_sizes.json; M=${P150A_DISPATCH:-plain}
 one() { local n=$1 t=$2; shift 2; tools/card_run.sh $M $t $L/$n.log "$@"; judge $n $?; }
 one gemm 90 tests/card/card_gemm.py
