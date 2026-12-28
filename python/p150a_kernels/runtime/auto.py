@@ -5,6 +5,7 @@ import functools
 import torch
 
 from ..backends import registry
+from ..reference import check
 
 CHOICE = {}  # (name, grid, fidelity, shape) -> kb or a reason (str); from first_fit the name of the way
 
@@ -21,10 +22,9 @@ def scoped(f):
 
 
 def call(name, shape, reference, candidate):
-    """mode="auto": the dedicated kernel if a bit-identical kb exists, otherwise the stock operations. Several outputs are compared as one."""
-    flat = lambda y: torch.cat([v.reshape(-1).float() for v in y]) if isinstance(y, tuple) else y
+    """mode="auto": the dedicated kernel if a bit-identical kb exists, otherwise the stock operations. Shape and format of every output have to match too."""
     with torch.no_grad():
-        kb = pick(name, shape, lambda: flat(reference()), lambda k: flat(candidate(k)))
+        kb = pick(name, shape, reference, candidate, same=check.same)
     return reference() if kb is None else candidate(kb)
 
 
@@ -34,7 +34,7 @@ def key_of(name, shape):
     return name, *grid_key(), fidelity(), *shape
 
 
-def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3)):
+def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3), same=torch.equal):
     """reference() -> stock result, candidate(kb) -> dedicated result. Returns the matching kb or None. Each shape is compared only once."""
     from .launch import Unsupported
 
@@ -43,10 +43,10 @@ def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3)):
         ref, CHOICE[key] = reference(), "no bit-identical kb"
         for kb in kbs:
             try:
-                same = torch.equal(candidate(kb), ref)
+                hit = same(candidate(kb), ref)
             except Unsupported:  # invalid input (ValueError) is passed on
                 continue
-            if same:
+            if hit:
                 CHOICE[key] = kb
                 break
     hit = CHOICE[key]

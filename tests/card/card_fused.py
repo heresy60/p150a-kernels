@@ -13,7 +13,7 @@ def ms(f, n=6):
     kohakutt.synchronize(); return (time.perf_counter() - t) * 1e3 / n
 bad, F = 0, int(os.environ.get("FACTOR", 8))
 for T in [int(v) for v in sys.argv[1].split(",")]:
-    for S, R, tr in ((768, 768, 0), (768, 768, 1), (768, 192, 0), (2048, 768, 0)):
+    for S, R, tr in ((768, 768, 0), (768, 768, 1), (768, 192, 0), (2048, 768, 0), *(((480, 480, 0), (1536, 512, 0), (576, 576, 1)) if F == 8 else ())):  # the last three: R is not a multiple of 12 tiles
         S, R = S * 8 // F, R * 8 // F
         a, b = torch.randn(F, F, generator=g) * .3, torch.randn(R, S, generator=g) * .02
         x, gy = torch.randn(1, T, F * S, generator=g).to(bf), torch.randn(1, T, F * R, generator=g).to(bf); X, G, w1 = x.to(dev), gy.to(dev), a.to(dev); w2t = b.t().contiguous().to(dev) if tr else b.to(dev).t()

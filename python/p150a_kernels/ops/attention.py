@@ -10,7 +10,7 @@ from ..runtime import launch as core
 from . import attention_ring
 
 USED = Counter()  # with P150A_ATTENTION=ring: calls that took the ring, and why the others did not
-DROP = -1e4  # added to the score of a key that may not be looked at
+DROP = attention_ring.HIDDEN  # added to the score of a key that may not be looked at
 
 
 _solid = lambda t: t.clone(memory_format=torch.contiguous_format)  # a product on a view that only changed its shape takes a slow path (29 instead of 5 ms)

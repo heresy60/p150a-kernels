@@ -123,6 +123,8 @@ def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False,
     rounds = list(rounds or [x.dtype for x, _ in pairs])
     if any(w.shape[1] != n or x.shape[:-1] != pairs[0][0].shape[:-1] for x, w in pairs):
         raise ValueError("leading axes or N differ")
+    if len(rounds) != len(pairs):
+        raise ValueError(f"{len(pairs)} products need as many formats in rounds, got {len(rounds)}")
     _mode(mode)
     if mode == "auto":
         flat = [t for p in pairs for t in p]
@@ -160,7 +162,7 @@ def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity=None, k
         again = lambda **k: multi_gemm(x, ws, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
         return auto.call("multi_gemm", (str(out_dtype), *_sig([x, *ws])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
     if mode == "reference":
-        return reference.multi(x, ws)
+        return reference.multi(x, ws, out_dtype)
     lead, dtype = _check([x]), out_dtype or x.dtype
     stored = [_weight(w, x.shape[-1]) for w in ws]
     if len({nk for _, nk in stored}) > 1:

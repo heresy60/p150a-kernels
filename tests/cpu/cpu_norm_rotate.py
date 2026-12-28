@@ -90,6 +90,14 @@ try:  # gradient hookup, with the reference in place of the device kernels
     y.backward(d)
     check("autograd output", torch.equal(y, ref.norm_rotate(x, w, c, s, 1e-6)))
     check("autograd gradient", torch.equal(a.grad, ref.norm_rotate_bwd(d, x, w, c, s, 1e-6)))
+    free = w.clone().requires_grad_()
+    try:
+        an.NormRotate.apply(a, free, c, s, 1e-6)
+        check("a weight that is trained: not refused", False)
+    except Unsupported:
+        check("a weight that is trained", True)
+    with torch.no_grad():
+        check("the same weight without gradients", torch.equal(an.NormRotate.apply(x, free, c, s, 1e-6), y))
 finally:
     ops.norm_rotate, ops.norm_rotate_bwd = saved
 print("checks", n, "failed", len(bad), bad)

@@ -20,5 +20,5 @@ def sum_of(pairs, rounds, dtype):
     return y.to(dtype)
 
 
-def multi(x, ws):
-    return tuple(x @ w for w in ws)
+def multi(x, ws, out_dtype):
+    return tuple(y if out_dtype is None else y.to(out_dtype) for y in (x @ w for w in ws))

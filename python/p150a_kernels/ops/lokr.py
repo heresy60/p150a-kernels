@@ -90,10 +90,10 @@ def fused_backward(g, x, w1, w2t, *, fidelity=None, group_rows=0, half=0, suppli
     t = x.numel() // (32 * q * s)
     if s % 32 or r % 32 or x.shape[-1] != q * s or g.shape[-1] != p * r or x.shape[:-1] != g.shape[:-1] or x.shape[-2] % 32 or w1.dtype != torch.float32 or max(p, q) > 16:
         raise Unsupported("shapes do not match")
-    g, x, w1 = plain(g), plain(x), plain(w1)
+    g, x, w1, dx_dtype = plain(g), plain(x), plain(w1), dx_dtype or x.dtype
     w, stored_rs = gemm._weight(w2t, s)  # stored_rs: originally stored as [R, S]
-    spec = [_level(fidelity), t, p, q, r // 32, s // 32, int(not stored_rs), core.tile_bytes(g), core.tile_bytes(x), group_rows, half, suppliers]
-    dx, dw = _run("lokr_fused", [g, x, w1, w], spec, [tuple(x.shape), (r, s) if stored_rs else (s, r)], [dx_dtype or x.dtype, torch.float32])
+    spec = [_level(fidelity), t, p, q, r // 32, s // 32, int(not stored_rs), core.tile_bytes(g), core.tile_bytes(x), core.BYTES[dx_dtype], group_rows, half, suppliers]
+    dx, dw = _run("lokr_fused", [g, x, w1, w], spec, [tuple(x.shape), (r, s) if stored_rs else (s, r)], [dx_dtype, torch.float32])
     return dx, dw.t() if stored_rs else dw
 
 

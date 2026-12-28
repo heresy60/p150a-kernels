@@ -16,8 +16,8 @@ for T in [int(v) for v in sys.argv[1].split(",")]:
         for gr in range(1, 4):
             for qh in (8, 4, 2, 1):
                 for sup in (0, 1):
-                    try: p = core.ops().explain("lokr_fused", [1, T // 32, F, F, R // 32, S // 32, 0, 2048, 2048, gr, qh, sup], gx, gy, 1343488)
+                    try: p = core.ops().explain("lokr_fused", [1, T // 32, F, F, R // 32, S // 32, 0, 2048, 2048, 2048, gr, qh, sup], gx, gy, 1343488)
                     except (RuntimeError, ValueError): continue
                     res.append((ms(lambda: L.fused_backward(G, X, w1, w2t, group_rows=gr, half=qh, suppliers=sup)), gr, qh, sup, p.split("groups")[1]))
-        auto = ms(lambda: L.fused_backward(G, X, w1, w2t)); print("SWEEP", T, S, R, "automatic %.3f" % auto, core.ops().explain("lokr_fused", [1, T // 32, F, F, R // 32, S // 32, 0, 2048, 2048, 0, 0, -1], gx, gy, 1343488).split("groups")[1])
+        auto = ms(lambda: L.fused_backward(G, X, w1, w2t)); print("SWEEP", T, S, R, "automatic %.3f" % auto, core.ops().explain("lokr_fused", [1, T // 32, F, F, R // 32, S // 32, 0, 2048, 2048, 2048, 0, 0, -1], gx, gy, 1343488).split("groups")[1])
         for r in sorted(res)[:3]: print("SWEEP", T, S, R, "%.3f gr %d qh %d sup %d %s" % r, flush=True)

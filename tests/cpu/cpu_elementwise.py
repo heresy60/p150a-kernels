@@ -90,6 +90,12 @@ try:
             check(f"{name} input without gradient {off}: saves no more than the stock version", off is not None or kept_n[0] <= kept_n[1], kept_n)
     check("scale_bwd runs only when every gradient is needed", bwd_calls == [False, False, True], bwd_calls)  # gated_add without h still needs both of the others
 
+    for bwd in (False, True):  # a and b broadcast to the same thing but have different shapes
+        got, want = ([t.clone().requires_grad_() for t in (vec[1].view(-1), norm, vec[2])] for _ in range(2))
+        ae.Modulate.apply(*got, bwd).backward(G3)
+        (want[0] * want[1] + want[2]).backward(G3)
+        check(f"modulate with a and b of different shapes, scale_bwd {bwd}", all(p.grad.shape == q.grad.shape and torch.allclose(p.grad, q.grad, rtol=1e-12, atol=1e-14) for p, q in zip(got, want)))
+
     def refuse(*_):
         raise ops.Unsupported("test")
 

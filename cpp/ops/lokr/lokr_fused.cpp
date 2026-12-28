@@ -7,9 +7,9 @@ namespace p150a {
     namespace {
         using namespace tt::tt_metal;
         using Args = std::vector<uint32_t>;
-        // Configuration: fidelity T (groups of 32 tokens) P Q Rt St w2-transposed G-bytes X-bytes, fixed layout values gr qh supply (-1 automatic, 0 everyone, 1 idle cores only)
+        // Configuration: fidelity T (groups of 32 tokens) P Q Rt St w2-transposed G-bytes X-bytes dX-bytes, fixed layout values gr qh supply (-1 automatic, 0 everyone, 1 idle cores only)
         struct Fused {
-            uint32_t fidelity, t, p, q, rt, st, w2t, gb, xb;
+            uint32_t fidelity, t, p, q, rt, st, w2t, gb, xb, db;
             uint32_t gr, groups, n, w, qh, kb, sc, first_owner, owners, each, depth, gdepth, share, cr, rounds, c, sh, sw, dh, dw, l1;
         };
         void sub(uint32_t a, uint32_t b, uint32_t& h, uint32_t& w) {
@@ -21,13 +21,12 @@ namespace p150a {
         Fused plan(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
             Reader r{spec};
             Fused f{};
-            f.fidelity = r.u(), f.t = r.u(), f.p = r.u(), f.q = r.u(), f.rt = r.u(), f.st = r.u(), f.w2t = r.u(), f.gb = r.u(), f.xb = r.u();
+            f.fidelity = r.u(), f.t = r.u(), f.p = r.u(), f.q = r.u(), f.rt = r.u(), f.st = r.u(), f.w2t = r.u(), f.gb = r.u(), f.xb = r.u(), f.db = r.u();
             const uint32_t want_gr = r.u(), want_qh = r.u();
             const int64_t supply = r.next();
             if (!f.t || !f.p || !f.q || !f.rt || !f.st || f.p > 16 || f.q > 16) fail("shapes do not match");
-            // For dX to match the separate programs to the bit there may be at most two R blocks (one carried over); this kernel always carries over, so the order is always the same
-            f.kb = f.rt <= 12 ? f.rt : 12;
-            if (f.rt % f.kb) fail("the R tile count does not divide into blocks");
+            // The block of R tiles does not change the bits of dX: it is one running sum in R order, carried over from block to block. The separate programs give the same bits if they have at most two blocks
+            for (f.kb = std::min(f.rt, 12u); f.rt % f.kb; --f.kb) {}
             for (f.sc = 4; f.kb % f.sc; --f.sc) {}
             Fused best{};
             double cost = 1e30;
@@ -50,7 +49,7 @@ namespace p150a {
                         for (const uint32_t split : {1u, 2u, 4u, 8u}) {
                             v.depth = depth, v.gdepth = gdepth, v.cr = ceil_div(v.share, split), v.rounds = ceil_div(v.share, v.cr), v.c = v.cr * v.rounds;
                             const uint64_t bytes = 4096ull * (2 * v.w * f.rt + (1 + depth + (f.w2t ? 0 : 1)) * qh * v.kb + v.groups * v.cr + qh * v.w + 3)
-                                + uint64_t(tt::tile_size(kron_format(f.fidelity))) * f.p * f.q + uint64_t(f.gb) * gdepth * f.p * v.sc + uint64_t(f.xb) * 5 * qh * v.w;
+                                + uint64_t(tt::tile_size(kron_format(f.fidelity))) * f.p * f.q + uint64_t(f.gb) * gdepth * f.p * v.sc + uint64_t(3 * f.xb + 2 * f.db) * qh * v.w;
                             if (bytes <= budget) {
                                 v.l1 = bytes, ok = true;
                                 break;
@@ -65,7 +64,7 @@ namespace p150a {
                     const double work = supply == 1 ? std::max(eat, made / v.owners) : eat + made / v.owners;
                     const double cores = chunks * (v.depth > 1 ? std::max(send, work) : send + work) + made;
                     // G is read from DRAM again for every slice of Q rows, X and dX once
-                    const double dram = double(f.t) * (double(f.gb) * f.p * f.rt * slices + 2.0 * f.xb * f.q * f.st) / 360;
+                    const double dram = double(f.t) * (double(f.gb) * f.p * f.rt * slices + double(f.xb + f.db) * f.q * f.st) / 360;
                     const double total = std::max(cores, dram) + 0.33 * std::min(cores, dram) + 1000.0 * v.w * f.rt;
                     if (total < cost) cost = total, best = v;
                 }
@@ -86,7 +85,7 @@ namespace p150a {
             const Topology topo(t.at(0));
             const Fused f = plan(spec, topo.gx, topo.gy, topo.cb_budget());
             plan_text = text(f, topo.gx, topo.gy);
-            if (tt::tile_size(format_of(t.at(0))) != f.gb || tt::tile_size(format_of(t.at(1))) != f.xb) fail("input format differs from the configuration");
+            if (tt::tile_size(format_of(t.at(0))) != f.gb || tt::tile_size(format_of(t.at(1))) != f.xb || tt::tile_size(format_of(t.at(4))) != f.db) fail("input or output format differs from the configuration");
             if (t.at(2).dtype() != DataType::FLOAT32 || t.at(3).dtype() != DataType::FLOAT32) fail("the factors must be fp32");
             ProgramDescriptor desc;
             const auto xy = [&](uint32_t x, uint32_t y) {

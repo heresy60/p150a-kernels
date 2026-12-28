@@ -6,12 +6,19 @@ def tuple_of(y):
     return y if isinstance(y, tuple) else (y,)
 
 
+def same(a, b):
+    """The same number of outputs, each with the same shape, format and values."""
+    a, b = tuple_of(a), tuple_of(b)
+    return len(a) == len(b) and all(p.shape == q.shape and p.dtype == q.dtype and torch.equal(p, q) for p, q in zip(a, b))
+
+
 def bits(ref, new):
-    a, b = [v.cpu() for v in tuple_of(ref)], [v.cpu() for v in tuple_of(new)]
-    return all(p.shape == q.shape and p.dtype == q.dtype and torch.equal(p, q) for p, q in zip(a, b)), "bits"
+    return same(*(tuple(v.cpu() for v in tuple_of(y)) for y in (ref, new))), "bits"
 
 
 def errors(truth, names, ref, new):
+    if not len(names) == len(truth) == len(ref) == len(new):
+        return False, f"{len(names)} outputs expected, stock {len(ref)}, dedicated {len(new)}"
     out, good = [], True
     for n, t, a, b in zip(names, truth, ref, new):
         size = t.norm().item()

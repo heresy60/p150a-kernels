@@ -86,6 +86,19 @@ for heads, kv, length, masked in ((8, 2, 320, True), (4, 4, 333, False), (6, 3, 
         check(f"{name} {part}", a.shape == w.shape and rel(a, w) < max(1.1 * rel(b, w), 5e-3), rel(a, w), "steps", rel(b, w))
     if masked:
         check(f"{name} no gradient for hidden keys", not got[1].cpu()[:, ~keys].any() and not got[2].cpu()[:, ~keys].any())
+# hidden keys that every query likes better than all the others, by this much. As accurate as with zeros in their place, where nothing can leak
+for heads, kv, length, ahead in ((8, 2, 320, 2e4), (6, 3, 333, 2e4), (4, 4, 256, 1e8)):
+    d, q, k, v = inputs(heads, kv, length)
+    keys = torch.arange(length) % 97 > 11
+    q[..., 0], k[..., 0] = 10, torch.where(keys, 0.0, ahead / 10 * D ** 0.5)
+    zeros = k * keys[:, None]
+    want = ref.attention_backward(*(x.double() for x in (d, q, zeros, v)), keys=keys)
+    for name, f in (("steps", ops.attention_backward), ("stock", ref.attention_backward), ("ring", ring.precise)):
+        with kohakutt.numerics(fidelity="HiFi4"):
+            got, calm = ([t.cpu() for t in f(*(x.to(dev) for x in (d, q, kk, v)), keys=keys.to(dev))] for kk in (k, zeros))
+        errors, least = ([rel(a, w) for a, w in zip(y, want)] for y in (got, calm))
+        check(f"hidden keys {ahead:.0e} ahead, {name}", all(e < 1.05 * m + 1e-6 for e, m in zip(errors, least)) and not got[1][:, ~keys].any() and not got[2][:, ~keys].any())
+        print(f"hidden keys {ahead:.0e} ahead, {heads} heads, {length} tokens, {name}: errors", " ".join(f"{e:.2e}" for e in errors), "| with zeros", " ".join(f"{e:.2e}" for e in least), flush=True)
 g, q, k, v = (torch.zeros(4, 64, D, device=dev) for _ in range(4))
 for name, f in (("63 and 64 tokens", lambda: ring.precise(g, q, k[:, :63], v)), ("bf16", lambda: ring.precise(g, q.to(torch.bfloat16), k, v)), ("keys", lambda: ring.precise(g, q, k, v, keys=torch.ones(63, dtype=torch.bool))),
                 ("width", lambda: ring.precise(*(t[..., :100] for t in (g, q, k, v)))), ("one tile", lambda: ring.precise(*(t[:, :32] for t in (g, q, k, v))))):

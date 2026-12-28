@@ -42,6 +42,12 @@ for heads, kv, length, d in ((4, 4, 40, 32), (6, 2, 33, 64), (8, 1, 64, 32)):
             for chunk in (None, 1):
                 got = ref.attention_backward(*t, scale=scale, keys=keys, chunk=chunk)
                 check(f"reference {heads} {kv} {length} masked {masked} scale {scale} chunk {chunk}", all(torch.allclose(a, b, rtol=1e-9, atol=1e-11) for a, b in zip(got, want)))
+for ahead in (2e4, 1e8):  # hidden keys that every query likes better than all the others, by this much
+    d, q, k, v = r(4, 40, 32), r(4, 40, 32), r(2, 40, 32), r(2, 40, 32)
+    keys = torch.arange(40) % 5 != 2
+    q[..., 0], k[..., 0] = 10, torch.where(keys, 0.0, ahead / 10)
+    want, got = by_autograd(d, q, k, v, 1.0, keys), ref.attention_backward(d, q, k, v, scale=1.0, keys=keys)
+    check(f"hidden keys {ahead:.0e} ahead", all(torch.allclose(a, b, rtol=1e-9, atol=1e-11) for a, b in zip(got, want)) and not got[1][:, ~keys].any() and not got[2][:, ~keys].any())
 drop = torch.arange(96.0)
 c = tile.compact(drop)
 check("mask layout", c.shape == (12, 32) and all(torch.equal(c[4 * j + i], drop[32 * j:32 * j + 32]) for j in range(3) for i in range(4)))

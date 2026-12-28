@@ -53,6 +53,22 @@ assert torch.equal(pk.tile_map_gemm(x, w, **k), x @ w) and torch.equal(pk.multi_
 assert torch.equal(pk.sum_gemm([(x, w), (x, w)], **k), x @ w + x @ w) and lora.lora_up_bwd(torch.randn(64, 32), torch.randn(64, 8), torch.randn(8, 32), **k)[1].shape == (8, 32)
 y = torch.randn(1, 64, 256).bfloat16(); assert torch.equal(retile.unstack(retile.stack(y, 8, torch.float32), 8, y.shape, y.dtype), y) and addcast.add(y, y.float()).dtype == y.dtype
 assert len(tune.TABLE) >= 48 and "kohakutt" not in sys.modules""",
+    "the reference keeps every product and the requested format": """
+import torch, p150a_kernels as pk
+x, w, bf = torch.randn(64, 96), torch.randn(96, 32), torch.bfloat16; k = dict(mode="reference")
+for rounds in ([bf], [bf] * 3): e = error(lambda: pk.sum_gemm([(x, w), (x, w)], rounds=rounds, **k)); assert type(e) is ValueError and "rounds" in str(e), repr(e)
+got = pk.multi_gemm(x, [w, w], out_dtype=bf, **k); assert len(got) == 2 and all(torch.equal(y, (x @ w).to(bf)) and y.dtype == bf for y in got)
+assert pk.multi_gemm(x, [w], **k)[0].dtype == x.dtype""",
+    "outputs of another number, format or shape are not the same": FAKE + """
+from p150a_kernels import auto
+from p150a_kernels.reference import check
+x = torch.ones(32, dtype=torch.bfloat16); bad = {"number": (x,), "format": (x, x.float()), "shape": (x, x.view(1, 32)), "value": (x, x + 1)}
+for name, y in bad.items():
+    assert not check.bits((x, x), y)[0] and not check.bits(y, (x, x))[0], name
+    got = auto.call(name, (32,), lambda: (x, x), lambda kb: y); assert len(got) == 2 and all(v.dtype == x.dtype and torch.equal(v, x) for v in got), name
+assert check.bits((x, x), (x, x))[0] and auto.call("same", (32,), lambda: (x, x), lambda kb: (x, x, kb)[:2])[0] is x and isinstance(auto.CHOICE[auto.key_of("same", (32,))], int)
+t, names = (x.double(), x.double()), ("a", "b"); assert check.errors(t, names, (x, x), (x, x))[0]
+assert not check.errors(t, names, (x, x), (x,))[0] and not check.errors(t, names, (x,), (x, x))[0]""",
     "asking for the card without kohakutt": """
 sys.meta_path.insert(0, Block()); import p150a_kernels as pk; from p150a_kernels import core
 e = error(core.ops); assert isinstance(e, ImportError) and not isinstance(e, pk.Unsupported), repr(e)""",

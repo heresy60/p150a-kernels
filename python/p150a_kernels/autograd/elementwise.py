@@ -97,7 +97,7 @@ class Modulate(torch.autograd.Function):
     @staticmethod
     def forward(ctx, a, n, b, bwd=False):
         ctx.save_for_backward(n, a)
-        ctx.bwd = bwd
+        ctx.bwd, ctx.b_shape = bwd, b.shape
         return ops.modulate(n, a, b)
 
     @staticmethod
@@ -106,8 +106,8 @@ class Modulate(torch.autograd.Function):
         need_a, need_n, need_b = ctx.needs_input_grad[:3]
         out = _scale_bwd(d, n, a, True) if ctx.bwd and need_a and need_n and need_b else None
         if out is not None:
-            return out[1], out[0], out[2], None
-        return (d * n).sum_to_size(a.shape) if need_a else None, d * a if need_n else None, d.sum_to_size(a.shape) if need_b else None, None
+            return out[1], out[0], out[2].view(ctx.b_shape), None  # the kernel gives it the shape of a
+        return (d * n).sum_to_size(a.shape) if need_a else None, d * a if need_n else None, d.sum_to_size(ctx.b_shape) if need_b else None, None
 
 
 class SiTU(torch.autograd.Function):

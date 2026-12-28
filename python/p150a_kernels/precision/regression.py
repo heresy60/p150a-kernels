@@ -81,8 +81,9 @@ def judge(spec, a, b, repeat=None):
         x, y = ({canonical(r[:-1]): r[-1] for r in rec.get("routes", {}).get(kind, ()) if str(r[0]) not in free} for rec in (a, b))
         fail += [f"the path of another feature changed ({kind}): {k} {x.get(k, 0)} -> {y.get(k, 0)}" for k in sorted(set(x) | set(y)) if x.get(k) != y.get(k)]
 
-    tensors = sum(len(c.get("out") or c.get("error") or ()) for c in a["cases"].values())
-    if spec["criteria"].get("out") == "bits":
+    by_bits = spec["criteria"].get("out") == "bits"
+    tensors = sum(len(c.get("out" if by_bits else "error") or ()) for c in a["cases"].values())  # only what the criterion compares
+    if by_bits:
         diff = differences(a["cases"], b["cases"])
         fail += [f"bits differ in {len(diff)} places, first {diff[0]}"] if diff else []
     elif "error_ratio" in spec["criteria"]:

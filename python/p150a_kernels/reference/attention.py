@@ -9,7 +9,7 @@ def attention_backward(grad, q, k, v, scale=None, keys=None, chunk=None):
     P = softmax, T = grad v^T, dS = P * (T - rowsum(P * T)) * scale, dq = dS k, dk = dS^T q, dv = P^T grad. The row sum uses the P and T of this very formula."""
     wide, n, groups = torch.promote_types(torch.float32, q.dtype), k.shape[0], q.shape[0] // k.shape[0]
     scale = q.shape[-1] ** -0.5 if scale is None else scale
-    drop = None if keys is None else (1 - keys.to(wide)) * -1e4
+    drop = None if keys is None else (1 - keys.to(wide)) * -1e30
     parts = []
     for g, a, b, c in zip(*(t.to(wide).split(m * (chunk or n)) for t, m in ((grad, groups), (q, groups), (k, 1), (v, 1)))):
         b, c = (t.repeat_interleave(groups, 0) for t in (b, c))

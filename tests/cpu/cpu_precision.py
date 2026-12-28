@@ -68,6 +68,10 @@ ratio = {**spec, "criteria": {"error_ratio": 1.02}}
 ok("error criterion passes", rg.judge(ratio, A, B)["verdict"] == "PASS")
 for name, e in (("larger", 1.1e-3), ("NaN", float("nan")), ("missing", None)):
     ok(f"error {name}", rg.judge(ratio, A, changed(B, lambda r: r["cases"][first]["error"].__setitem__("dW", e)))["verdict"] == "FAIL")
+for name, records in (("no error was recorded", [changed(r, lambda r: [c.pop("error") for c in r["cases"].values()]) for r in (A, B)]),
+                      ("the errors are empty", [changed(r, lambda r: [c["error"].clear() for c in r["cases"].values()]) for r in (A, B)])):
+    v = rg.judge(ratio, *records)
+    ok(name, v["verdict"] == "NO_COVERAGE" and rg.accepted(v, ratio), v)
 ok("incomplete specification", rg.judge({"name": "x"}, A, B)["verdict"] == "INCONCLUSIVE")
 
 # verdicts that bench matrix accepts
