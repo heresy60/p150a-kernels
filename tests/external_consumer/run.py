@@ -1,12 +1,12 @@
 """External consumer: imports only the package from another folder (no model import) and runs tile_map_gemm -> multi_gemm, LoKr separate -> fused, LoRA up backward -> sum_gemm with other shapes. Argument: path of the package"""
-import hashlib, os, sys
+import os, sys
 os.environ["KTT_GEMM"] = "1"; os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "20"); sys.path.insert(0, sys.argv[1])
 import kohakutt, torch, p150a_kernels as pk
 from p150a_kernels import cases, lora
 from p150a_kernels.backends import registry
 dev = kohakutt.device(0); g = torch.Generator().manual_seed(8); r = lambda *s, dt=torch.bfloat16: torch.randn(*s, generator=g).to(dt).to(dev); bad = []
 def ok(n, c, t=""): print("external", n, "PASS" if c else "FAIL", t); c or bad.append(n)
-print("path", pk.__file__, hashlib.sha256(open(registry.backend().LIBRARY, "rb").read()).hexdigest()[:12])
+print("path", pk.__file__, registry.backend().build_id())
 xs, w, ws = [r(70, 32), r(70, 160)], r(192, 224), [r(224, 64), r(224, 352)]
 y = {m: pk.multi_gemm(pk.tile_map_gemm(xs, w, mode=m), ws, mode=m) for m in ("reference", "auto")}; ok("tile_map_gemm -> multi_gemm bits", all(torch.equal(p.cpu(), q.cpu()) for p, q in zip(y["reference"], y["auto"])))
 base = {"op": "lokr", "name": "b", "leading": [96], "a": [4, 6], "b": [160, 96], "order": "b_first", "scale": 1.5, "dtype": "bf16"}

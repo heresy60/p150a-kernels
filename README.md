@@ -20,7 +20,7 @@ Median time of one training step on one p150a with 110 cores and batch 1, versio
 - **With the kernels** includes the [attention backward on rings](docs/results.md#attention-backward-on-rings), which is off by default.
 - **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that we did not train with this version and setting.
 - The multicasts were fixed after these measurements ([Limits](#limits)). We measured six of the settings again, and their step times changed by less than 1%.
-- Version 0.4.1 keeps the layouts that these trainings use, so we did not measure the steps again.
+- Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again.
 - Pauses to cool the card are not counted. With the kernels the card lowers its clock: [clock and power](docs/results.md#clock-and-power).
 
 **Test environment**

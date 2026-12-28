@@ -15,7 +15,7 @@ English | [한국어](architecture.ko.md)
 | `python/p150a_kernels/config.py`, `configs/hardware/` | Values that change with the card generation, and measured plans per core grid |
 | `cpp/include/p150a/`, `cpp/core/`, `cpp/primitives/` | Host code and device headers shared by the kernels |
 | `cpp/ops/{attention,gemm,lokr,lora,elementwise}/` | Host code per family, device code in `kernels/` |
-| `cpp/bindings/kohakutt/` | Registration of torch operations and programs, pass-through of bfp8 inputs |
+| `cpp/bindings/kohakutt/` | All C++ that touches Kohaku-TT or torch: registration of torch operations and programs, pass-through of bfp8 inputs |
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | Tests, kernel benchmarks and plan search, examples, build and run scripts |
 
 ## What happens in a call
@@ -41,10 +41,16 @@ We could not tell which of the two caused the stops: each change on its own also
 - Kernels that cannot be bit-identical (dW1 and dW2 of `LoKrTile`, `lora_up_bwd`, `attention_backward`) are tested against fp64: their error must not exceed that of the stock operations.
 
 ## Backend boundary
-- Shared code only uses a fixed set of functions of the module that `registry.backend()` returns. The shared C++ code compiles without Kohaku-TT headers.
+- The kernels do not depend on one backend. Code that depends on Kohaku-TT is only in `cpp/bindings/kohakutt/` and `python/p150a_kernels/backends/kohakutt/`.
+- `tools/build.sh` makes two libraries. `libp150a_kernels.so` holds the shared C++ code (`cpp/core/`, `cpp/ops/`) and links to TT-Metal and TT-NN, but not to `_ktt_native.so` or torch. `_p150a.so` is the Kohaku-TT binding and loads the first one. Another backend needs its own binding, which passes a function that registers programs (`set_registrar`).
+- `tests/run.sh cpu` fails if the code in `cpp/core/`, `cpp/ops/`, `cpp/include/` or `cpp/primitives/` names kohaku, ktt or torch. Comments may name them.
+- Shared Python code only uses a fixed set of functions of the module that `registry.backend()` returns.
 - The backend is chosen once, on first use (`P150A_KERNELS_BACKEND`, default `kohakutt`). An unknown name is an error. There is no silent fallback to another backend or to the CPU.
 - The shared C++ code still uses TT-Metal and TT-NN types, so the same binary does not simply run on another backend.
 - To read bfp8 weights without unpacking them, one kohakutt function is redirected inside the current process. This is only enabled for the verified build.
+
+## Language of the kernels
+New kernels are written in C++ only: host code in `cpp/ops/<family>/`, device code in its `kernels/` folder. The kernel DSL of Kohaku-TT is not used for new ones, because a DSL kernel runs only on that backend. Six older kernels are still written in it (`python/p150a_kernels/backends/kohakutt/tiles/`: `retile`, `addcast`, `rotate`, `softmax_bwd`, `situ`, `norm_rotate`).
 
 ## Porting to another card
 1. Check the tile sizes and the L1 budget in `config.py`. The grid, the core coordinates and the free L1 are read from the device.

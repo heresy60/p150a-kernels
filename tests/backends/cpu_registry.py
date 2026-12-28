@@ -129,6 +129,7 @@ Fake.library = staticmethod(lambda: Small()); assert isinstance(error(lambda: co
 }
 COPIES = {  # file to leave out -> expected message
     "extension library missing": ("backends/kohakutt/_p150a.so", "from p150a_kernels import core; e = error(core.ops)", "_p150a.so"),
+    "common library missing": ("backends/kohakutt/libp150a_kernels.so", "from p150a_kernels import core; e = error(core.ops)", "libp150a_kernels.so"),
     "build record missing": ("backends/kohakutt/_build.json", "from p150a_kernels import core; e = error(core.ops)", "_build.json"),
     "one device kernel missing": ("backends/kohakutt/kernels/kron.hpp", "from p150a_kernels import core; e = error(core.ops)", "kron.hpp"),
     "tuning files missing": ("configs/hardware/blackhole", "e = error(lambda: __import__('p150a_kernels'))", "tuning files are missing"),

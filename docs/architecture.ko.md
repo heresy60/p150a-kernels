@@ -15,7 +15,7 @@
 | `python/p150a_kernels/config.py`, `configs/hardware/` | 카드 세대마다 달라지는 값과 격자별로 잰 배치 |
 | `cpp/include/p150a/`, `cpp/core/`, `cpp/primitives/` | 여러 커널이 같이 쓰는 호스트 코드와 카드 쪽 헤더 |
 | `cpp/ops/{attention,gemm,lokr,lora,elementwise}/` | 계열별 호스트 코드와 `kernels/`(카드 코드) |
-| `cpp/bindings/kohakutt/` | torch 연산 등록, 프로그램 등록, bfp8 입력 전달 |
+| `cpp/bindings/kohakutt/` | Kohaku-TT나 torch와 닿는 C++ 전부: torch 연산 등록, 프로그램 등록, bfp8 입력 전달 |
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | 시험, 커널 단독 측정과 배치 찾기, 예제, 빌드와 실행 |
 
 ## 한 번 부르면 일어나는 일
@@ -41,10 +41,16 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 - 비트가 같을 수 없는 커널(`LoKrTile`의 dW1과 dW2, `lora_up_bwd`, `attention_backward`)은 fp64 정답과 비교한 오차가 기본 연산보다 커지지 않는지 시험한다.
 
 ## 백엔드 경계
-- 공용 코드는 `registry.backend()`가 준 모듈의 정해진 함수만 쓴다. 공용 C++는 Kohaku-TT 헤더 없이 컴파일된다.
+- 커널은 특정 백엔드에 묶이지 않는다. Kohaku-TT에 의존하는 코드는 `cpp/bindings/kohakutt/`와 `python/p150a_kernels/backends/kohakutt/`에만 둔다.
+- `tools/build.sh`는 라이브러리 두 개를 만든다. `libp150a_kernels.so`는 공용 C++(`cpp/core/`, `cpp/ops/`)이고 TT-Metal과 TT-NN에만 링크한다. `_ktt_native.so`와 torch에는 링크하지 않는다. `_p150a.so`는 Kohaku-TT 연결부이고 앞의 것을 불러 쓴다. 다른 백엔드를 붙이려면 프로그램을 등록하는 함수를 넘겨주는(`set_registrar`) 연결부를 따로 만든다.
+- `cpp/core/`, `cpp/ops/`, `cpp/include/`, `cpp/primitives/`의 코드에 kohaku, ktt, torch가 나오면 `tests/run.sh cpu`가 실패한다. 주석에는 써도 된다.
+- 공용 파이썬 코드는 `registry.backend()`가 준 모듈의 정해진 함수만 쓴다.
 - 백엔드는 처음 쓸 때 한 번 정한다(`P150A_KERNELS_BACKEND`, 기본 `kohakutt`). 모르는 이름은 오류고, 다른 백엔드나 CPU로 조용히 넘어가지 않는다.
 - 공용 C++도 TT-Metal과 TT-NN의 형식은 쓴다. 다른 백엔드에서 같은 바이너리가 그대로 돈다는 뜻은 아니다.
 - bfp8 가중치를 풀지 않고 넘기려고, 이 프로세스 안에서만 kohakutt 함수 하나의 자리를 바꾼다. 검증한 빌드가 아니면 켜지지 않는다.
+
+## 커널을 쓰는 언어
+새 커널은 C++로만 만든다. 호스트 코드는 `cpp/ops/<계열>/`에, 카드 코드는 그 안의 `kernels/`에 둔다. Kohaku-TT의 커널 DSL은 새 커널에 쓰지 않는다. DSL 커널은 그 백엔드에서만 돌기 때문이다. 전에 DSL로 만든 커널 여섯 개는 아직 남아 있다(`python/p150a_kernels/backends/kohakutt/tiles/`의 `retile`, `addcast`, `rotate`, `softmax_bwd`, `situ`, `norm_rotate`).
 
 ## 다른 카드에 붙일 때
 1. `config.py`의 타일 바이트와 L1 한도를 확인한다. 격자, 코어 좌표, 남은 L1은 장치에서 읽는다.

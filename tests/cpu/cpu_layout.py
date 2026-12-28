@@ -1,10 +1,11 @@
-"""Tests that protect the structure without a card: short names and real paths are the same module, code that touches kohakutt stays in one folder,
+"""Tests that protect the structure without a card: short names and real paths are the same module, code that touches kohakutt stays in one folder, the common C++ code names no backend,
 references use no kernel code, built device kernels equal their sources, tuning files match their grid."""
 import ast
 import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -44,6 +45,20 @@ for first, p in runs.items():
 files = [f for f in glob.glob(PKG + "/**/*.py", recursive=True)]
 leak = [f[len(PKG) + 1:] for f in files if "/backends/kohakutt/" not in f and any(l == 0 and m.split(".")[0] == "kohakutt" for l, m in imports(f))]
 check("only backends/kohakutt has Python that calls kohakutt", not leak, leak)
+COMMON = ("core", "ops", "include", "primitives")  # the folders of cpp/ that know no backend. What depends on one goes to cpp/bindings
+
+
+def backend_words(text):
+    """(line, word) of every kohaku, ktt or torch in C++ code, in names and strings too. Comments do not count."""
+    text = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', lambda m: m[0] if m[0][0] == '"' else " " + "\n" * m[0].count("\n"), text, flags=re.S)
+    return [(text.count("\n", 0, m.start()) + 1, m[0]) for m in re.finditer("kohaku|ktt|torch", text, re.I)]
+
+
+sample = '// ktt\n/* torch\n */ int a; // "\n#include <torch/library.h>\nauto s = "http://KTT"; ktt::run(); // kohaku'
+check("the search finds backend names in code and skips comments", backend_words(sample) == [(4, "torch"), (5, "KTT"), (5, "ktt")], backend_words(sample))
+files = {d: [f for f in glob.glob(f"{ROOT}/cpp/{d}/**/*", recursive=True) if os.path.isfile(f)] for d in COMMON}
+leak = [f"{os.path.relpath(f, ROOT)}:{n} {w}" for fs in files.values() for f in fs for n, w in backend_words(open(f).read())]
+check("the common C++ code (cpp/core, ops, include, primitives) names no backend", all(files.values()) and not leak, leak or files)
 leak = [(os.path.basename(f), m) for f in glob.glob(PKG + "/reference/*.py") for l, m in imports(f) if l > 1 or l == 0 and m.split(".")[0] != "torch"]
 check("reference uses only torch", not leak, leak)
 source = {os.path.basename(f): hashlib.sha256(open(f, "rb").read()).hexdigest() for f in glob.glob(ROOT + "/cpp/ops/*/kernels/*") + glob.glob(ROOT + "/cpp/primitives/*")}

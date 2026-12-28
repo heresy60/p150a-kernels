@@ -1,6 +1,6 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: library, device, grid, fidelity, numerics, synchronize, storage_format, version, build_id, LIBRARY and the tile kernels addcast, norm_rotate, retile, rotate, situ, softmax_bwd."""
+What the shared code uses from a backend: library, device, grid, fidelity, numerics, synchronize, storage_format, version, build_id and the tile kernels addcast, norm_rotate, retile, rotate, situ, softmax_bwd."""
 import hashlib
 import json
 import os
@@ -10,7 +10,8 @@ import torch
 from .tiles import addcast, norm_rotate, retile, rotate, situ, softmax_bwd  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIBRARY, BUILD, KERNELS = (os.path.join(HERE, f) for f in ("_p150a.so", "_build.json", "kernels"))  # all three are made by tools/build.sh
+# All four are made by tools/build.sh. LIBRARY is the binding and loads COMMON, the library without Kohaku-TT, from the same folder.
+LIBRARY, COMMON, BUILD, KERNELS = (os.path.join(HERE, f) for f in ("_p150a.so", "libp150a_kernels.so", "_build.json", "kernels"))
 _loaded = False
 
 
@@ -18,7 +19,7 @@ def library():
     """torch.ops.p150a. On the first call, checks that all built files are there and loads them."""
     global _loaded
     if not _loaded:
-        missing = [p for p in (LIBRARY, BUILD) if not os.path.exists(p)]
+        missing = [p for p in (LIBRARY, COMMON, BUILD) if not os.path.exists(p)]
         missing = missing or [p for p in (os.path.join(KERNELS, f) for f in build()["kernels"]) if not os.path.exists(p)]
         if missing:
             raise RuntimeError(f"built files are missing: {', '.join(missing)}. Build them with tools/build.sh")
@@ -30,7 +31,7 @@ def library():
 
 
 def build():
-    """The record left by tools/build.sh: sha256 of the library and the device kernels, source commit."""
+    """The record left by tools/build.sh: sha256 of the two libraries and the device kernels, source commit."""
     with open(BUILD) as f:
         return json.load(f)
 
@@ -38,7 +39,7 @@ def build():
 def build_id():
     """Short name of what was built. Stored results that depend on the kernels are only reused with the same one."""
     made = build()
-    return hashlib.sha256(json.dumps([made["library"], made["kernels"]], sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([made["common"], made["library"], made["kernels"]], sort_keys=True).encode()).hexdigest()[:16]
 
 
 def device():
