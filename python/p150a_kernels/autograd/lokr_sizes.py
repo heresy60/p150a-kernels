@@ -1,6 +1,6 @@
 """Decides how the LoKr kernels run for each size, so that a new model needs no hand-written table.
 
-The kernels see (w1 shape, w2 shape, how w2 is stored, tokens), not the model or the factor. The first time a size is met it is compared once on random values with the stock operations:
+The kernels see (w1 shape, w2 shape, how w2 is stored, tokens), not the model or the factor. The first time a size is met in a fidelity it is compared once on random values with the stock operations in the same one:
   - the K accumulation blocks (forward and dX) that give the same bits as the stock version; among those the fastest. The bits are compared in fp32, before the rounding to bf16,
     and on values of very different size (2^-12 to 2^12). With plain random values most sums need no rounding, so a wrong block can look identical on one set of values and not on the next,
   - whether the fused backward (lokr_fused) and adding the base output inside the kernel are faster than separate programs for this size,
@@ -46,7 +46,7 @@ PLANS = {}  # key -> Plan
 _forced = [None]
 
 
-HAND = {(768, 768), (768, 192), (768, 2048), (2048, 768)}  # (S, R) of Krea 2 with an 8 x 8 w1, checked by hand on 11x10 and 12x10
+HAND = {(768, 768), (768, 192), (768, 2048), (2048, 768)}  # (S, R) of Krea 2 with an 8 x 8 w1, checked by hand on 11x10 and 12x10 in HiFi2
 
 
 def plan(w1, w2t, x):
@@ -63,22 +63,31 @@ def stock_piece(w1, w2, turned, x):
     """Tokens the stock version can take at once for this size (0 = no limit). For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows)."""
     (s, r), t = w2.shape[::-1], x.numel() // x.shape[-1]
     try:
-        way = _find(w1, (s, r), turned, w2.dtype, x)
-        if x.device.type != "tt" or not _by_hand(w1, s, r) or t % 32:
-            return way.piece
-        # The kernels were checked by hand for these sizes, the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
+        if x.device.type != "tt" or t % 32 or not _by_hand(w1, s, r, x) and _fidelity(x) in config.TESTED["lokr"]:
+            return _find(w1, (s, r), turned, w2.dtype, x).piece
+        _acceptable(w1, s, r, t, w2.dtype, x)
+        # The kernels were checked by hand for these sizes (or are not used in this fidelity), the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
         found = lambda: Plan(False, piece=Measure(*w1.shape, s, r, turned, t, x.device, dtype=x.dtype).stock()[1], note="only the stock version was tried")
-        return _stored("stock|" + _key(w1, s, r, turned, t, x), found, f"how many tokens the stock version takes at once: w1 8x8, w2 {r}x{s}, {t} tokens").piece
+        return _stored("stock|" + _key(w1, s, r, turned, t, x), found, f"how many tokens the stock version takes at once: w1 {w1.shape[0]}x{w1.shape[1]}, w2 {r}x{s}, {t} tokens").piece
     except Unsupported:
         return 0
 
 
-def _by_hand(w1, s, r):
-    return tuple(w1.shape) == (8, 8) and (s, r) in HAND
+def _fidelity(x):
+    return core.fidelity() if x.device.type == "tt" else "HiFi2"
+
+
+def _by_hand(w1, s, r, x):
+    return tuple(w1.shape) == (8, 8) and (s, r) in HAND and _fidelity(x) == "HiFi2"
+
+
+def _acceptable(w1, s, r, t, dtype, x):
+    if s % 32 or r % 32 or t % 32 or max(w1.shape) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in config.BYTES:
+        raise Unsupported(f"LoKr size not supported: w1 {w1.shape[0]}x{w1.shape[1]}, w2 {r}x{s}, {t} tokens, {x.dtype}")
 
 
 def _key(w1, s, r, turned, t, x):
-    return "%dx%d|%dx%d|%dx%d|%s|%d" % (*core.grid_key(), *w1.shape, r, s, ("sr" if turned else "rs") + ("" if x.dtype == torch.bfloat16 else " fp32 x"), t)
+    return "%dx%d|%dx%d|%dx%d|%s|%d" % (*core.grid_key(), *w1.shape, r, s, ("sr" if turned else "rs") + ("" if x.dtype == torch.bfloat16 else " fp32 x") + ("" if _fidelity(x) == "HiFi2" else " " + _fidelity(x)), t)
 
 
 def _stored(key, find, what):
@@ -99,15 +108,15 @@ def _stored(key, find, what):
 
 def _find(w1, shape, turned, dtype, x):
     (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
-    if _by_hand(w1, s, r):
+    if _by_hand(w1, s, r, x):
         idle = x.device.type == "tt" and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
         return Plan(True, kb_for(s, t), kb_for(r, t), s >= r and (s <= 768 or t <= 2048), supply=1 if idle else -1)  # for long tokens with S 2048 lokr_fused takes as long as the separate programs
     if x.device.type != "tt":
         return Plan(True, fused=True)
-    if s % 32 or r % 32 or t % 32 or max(p, q) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in config.BYTES:
-        raise Unsupported(f"LoKr size not supported: w1 {p}x{q}, w2 {r}x{s}, {t} tokens, {x.dtype}")
+    _acceptable(w1, s, r, t, dtype, x)
+    core.fidelity(kernel="lokr")
     key = _key(w1, s, r, turned, t, x)
-    return _stored(key, lambda: Measure(p, q, s, r, turned, t, x.device, dtype=x.dtype).decide(_near(key)), f"a new LoKr size once: w1 {p}x{q}, w2 {r}x{s}, {t} tokens")
+    return _stored(key, lambda: Measure(p, q, s, r, turned, t, x.device, dtype=x.dtype).decide(_near(key)), f"a new LoKr size once: w1 {p}x{q}, w2 {r}x{s}, {t} tokens, {core.fidelity()}")
 
 
 def _near(key):
@@ -194,7 +203,7 @@ class Measure:
         """[y, dX, dW1, dW2] on the CPU, exactly as training computes them. With base only [base + y]. piece: that many tokens at a time."""
         from .lokr import LoKrTile
 
-        with _graph(), forced(value):
+        with own_graph(), forced(value):
             x, w1, w2, w2t = self._leaves()
             y = torch.cat([LoKrTile.apply(v, w1, w2t, self.first, self.up_p, self.up_q, self.mask, True, *((self.g,) if base else ())) for v in x.split(piece or self.t, -2)], -2)
             return [v.detach().cpu() for v in ((y,) if base else (y, *self._grads(y, x, w1, w2)))]
@@ -218,7 +227,7 @@ class Measure:
         from .lokr import LoKrTile
 
         sync, n = registry.backend().synchronize, 6
-        with _graph(), forced(value):
+        with own_graph(), forced(value):
             x, w1, w2, w2t = self._leaves()
             args = (x, w1, w2t, self.first, self.up_p, self.up_q, self.mask, True)
             base = (self.g,) if part == "add" else ()
@@ -251,7 +260,7 @@ class Measure:
                 break
             self.parts = n
             try:
-                with _graph():
+                with own_graph():
                     x, w1, w2, w2t = self._leaves(self.uneven[0].float() if exact else None)
                     y = self.stock_forward(x, w1, w2t, piece)
                     return [v.detach().cpu() for v in (y, *self._grads(y, x, w1, w2, self.uneven[1].float() if exact else None))], 0 if n == 1 else piece
@@ -338,7 +347,7 @@ class Measure:
 
 
 @contextmanager
-def _graph():
+def own_graph():
     """A graph of its own: the check can start inside the forward of an autograd function, under no_grad and under the hooks with which checkpoint counts saved tensors."""
     same = lambda v: v
     with torch.enable_grad(), torch.autograd.graph.saved_tensors_hooks(same, same):

@@ -4,6 +4,8 @@ import torch
 from ..backends import registry
 from ..config import Unsupported
 from ..ops.lokr import fused_backward, gemm_add, mix, mm_mix, permute, slice_gram, token_gram
+from ..reference.lokr import stacked
+from ..runtime import launch as core
 from . import lokr_sizes
 from .lora import scaled
 
@@ -31,7 +33,7 @@ class LoKrTile(torch.autograd.Function):
             y = mm_mix(x, w2t, w1, q=q, out_shape=shape, out_dtype=x.dtype, kb=kb, save_z=keep and not drop_z, addend=base)
             y, z = (y, _blank((t // 32, q * 32, r), x.device)) if keep and drop_z else y if keep else (y, None)
         ctx.save_for_backward(x, w1, w2t, z if keep else None, up_p, up_q, mask)
-        ctx.first, ctx.t, ctx.way, ctx.fused = first, t, way, mcast and way.fused
+        ctx.first, ctx.mcast, ctx.fidelity = first, mcast, core.fidelity() if x.device.type == "tt" else None
         return y if late is None else late + y
 
     @staticmethod
@@ -41,7 +43,12 @@ class LoKrTile(torch.autograd.Function):
         if z is not None and z.stride()[0] == 0 and z.numel() > 1:
             raise RuntimeError("p150a_kernels: backward on a Z that was not saved. Use drop_z only in the first forward of a checkpoint that recomputes")
         gx = gk = gw = None
-        kb = ctx.way.kb_back
+        gbase = g if len(need) > 8 and need[8] else None  # the derivative of the addition passes through
+        try:
+            way = lokr_sizes.plan(w1, w2t, x)  # again, because backward() may have been called in another fidelity than the forward
+        except Unsupported:
+            return (*_stock_grads(x, w1, w2t, up_p, up_q, mask, g, need[:3], ctx.fidelity), None, None, None, None, None, gbase, None)[:len(need)]
+        kb = way.kb_back
         if ctx.first:
             if need[0] or need[1]:
                 gx = mm_mix(g, w2t.t(), w1, q=p, flip=True, out_shape=x.shape, out_dtype=x.dtype, kb=kb, save_z=need[1])
@@ -51,9 +58,9 @@ class LoKrTile(torch.autograd.Function):
             if need[2]:
                 gw = _gram(z, g, w2t)
         else:
-            fused = ctx.fused and need[0] and need[2]
+            fused = ctx.mcast and way.fused and need[0] and need[2]
             if fused:
-                gx, gw = fused_backward(g, x, w1, w2t, suppliers=ctx.way.supply)
+                gx, gw = fused_backward(g, x, w1, w2t, suppliers=way.supply)
             elif need[0] or need[2]:
                 u = mix(g, w1, flip=True)
             if need[0] and not fused:
@@ -63,8 +70,21 @@ class LoKrTile(torch.autograd.Function):
             if need[1]:
                 gk = slice_gram(g, z, p=p, q=q, r=r)
         g1 = None if gk is None else torch.mm(up_p.t(), torch.mm(gk * mask, up_q))  # sum of the diagonal of each tile
-        gbase = g if len(need) > 8 and need[8] else None  # the derivative of the addition passes through
         return ((gx if need[0] else None), g1, gw, None, None, None, None, None, gbase, None)[:len(need)]  # mcast and later arguments may be left out, so return as many as were given
+
+
+def _stock_grads(x, w1, w2t, up_p, up_q, mask, g, need, forward):
+    """(dX, dW1, dW2) of the stock operations, for a backward() called in a fidelity in which the kernels refuse this size. It computes the forward again, in the fidelity that one had."""
+    if not any(need):  # only the base output has a gradient
+        return [None] * 3
+    retile, turned = registry.backend().retile, w2t.is_contiguous()
+    piece = lokr_sizes.stock_piece(w1, w2t.t(), turned, x) or x.shape[-2]
+    with lokr_sizes.own_graph():
+        leaves = [v.detach().requires_grad_(n) for v, n in zip((x, w1, w2t), need)]
+        with registry.backend().numerics(forward):
+            y = torch.cat([stacked(v, leaves[1], leaves[2].t(), up_p, up_q, mask, retile.Stack.apply, retile.Unstack.apply) for v in leaves[0].split(piece, -2)], -2)
+        got = iter(torch.autograd.grad(y, [v for v in leaves if v.requires_grad], g))
+    return [next(got) if n else None for n in need]
 
 
 _ZERO = {}

@@ -1,8 +1,23 @@
 """The auto mode: a new shape is compared bit by bit with the stock version once, on the real input, and the dedicated kernel is used only if some K accumulation block (kb) matches.
-Otherwise that shape keeps using the stock version. Results and reasons are kept in CHOICE."""
+Otherwise that shape keeps using the stock version. Results and reasons are kept in CHOICE, separately for each fidelity."""
+import functools
+
 import torch
 
-CHOICE = {}  # (name, shape) -> kb or a reason (str); from first_fit the name of the way
+from ..backends import registry
+
+CHOICE = {}  # (name, grid, fidelity, shape) -> kb or a reason (str); from first_fit the name of the way
+
+
+def scoped(f):
+    """For functions with a mode and a fidelity: outside the strict mode they also run stock operations, so a given fidelity becomes the setting for the whole call."""
+    @functools.wraps(f)
+    def run(*args, mode="strict", fidelity=None, **more):
+        if mode == "strict" or fidelity is None:
+            return f(*args, mode=mode, fidelity=fidelity, **more)
+        with registry.backend().numerics(fidelity):
+            return f(*args, mode=mode, **more)
+    return run
 
 
 def call(name, shape, reference, candidate):
@@ -13,11 +28,17 @@ def call(name, shape, reference, candidate):
     return reference() if kb is None else candidate(kb)
 
 
+def key_of(name, shape):
+    from .launch import fidelity, grid_key
+
+    return name, *grid_key(), fidelity(), *shape
+
+
 def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3)):
     """reference() -> stock result, candidate(kb) -> dedicated result. Returns the matching kb or None. Each shape is compared only once."""
-    from .launch import Unsupported, grid_key
+    from .launch import Unsupported
 
-    key = (name, *grid_key(), *shape)
+    key = key_of(name, shape)
     if key not in CHOICE:
         ref, CHOICE[key] = reference(), "no bit-identical kb"
         for kb in kbs:
@@ -34,9 +55,9 @@ def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3)):
 
 def first_fit(name, shape, ways):
     """ways: {name of the way: function}, the preferred one first. Returns the result of the first way that is not refused (Unsupported). Later calls of the shape start from that way."""
-    from .launch import Unsupported, grid_key
+    from .launch import Unsupported
 
-    key, names = (name, *grid_key(), *shape), list(ways)
+    key, names = key_of(name, shape), list(ways)
     for way in names[names.index(CHOICE.get(key, names[0])):]:
         try:
             out = ways[way]()

@@ -1,12 +1,15 @@
 """Accurate attention backward (fp32). For layers whose queries look almost only at one token, where the fused attention backward loses the small difference that the gradient is made of."""
 import math
+from collections import Counter
 
 import torch
 
 from ..backends import registry
 from ..config import BUDGET, Unsupported
 from ..runtime import launch as core
+from . import attention_ring
 
+USED = Counter()  # with P150A_ATTENTION=ring: calls that took the ring, and why the others did not
 DROP = -1e4  # added to the score of a key that may not be looked at
 
 
@@ -35,7 +38,7 @@ def _scores(q, k):
 def attention_backward(grad, q, k, v, scale=None, keys=None, chunk=None):
     """(dq, dk, dv) of softmax(q k^T * scale) v, all fp32. grad and q are [H, L, D], k and v [KV, L, D], H a multiple of KV.
     keys: bool (L,), True = may be looked at. chunk: this many k/v heads at a time; 4 tables of chunk * H / KV * L * L fp32 values are alive at once.
-    Set the fidelity of the matrix products outside (kohakutt.numerics)."""
+    Set the fidelity of the matrix products outside (kohakutt.numerics). With P150A_ATTENTION=ring one kernel does all of it (attention_ring.precise, always HiFi4)."""
     if any(t.dtype != torch.float32 for t in (grad, q, k, v)):
         raise Unsupported("fp32 only")
     if any(t.dim() != 3 for t in (grad, q, k, v)) or grad.shape != q.shape or k.shape != v.shape or q.shape[1:] != k.shape[1:] or q.shape[0] % k.shape[0] or not q.numel():
@@ -44,6 +47,13 @@ def attention_backward(grad, q, k, v, scale=None, keys=None, chunk=None):
     groups, scale = q.shape[0] // n, d ** -0.5 if scale is None else scale
     if d % 32 or not math.isfinite(scale):
         raise Unsupported("the head width has to be a multiple of 32")
+    if attention_ring.ON:
+        try:
+            out = attention_ring.precise(grad, q, k, v, scale, keys)
+            USED["ring"] += 1
+            return out
+        except Unsupported as e:                      # no plan for this size: the steps below
+            USED[str(e)] += 1
     rest = -length % 32
     masked = keys is not None or rest > 0
     if not fits(length, masked):

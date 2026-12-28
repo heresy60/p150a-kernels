@@ -57,5 +57,31 @@ for name, t in (("format", (f(4, 64, 32), f(4, 64, 32), f(4, 64, 32), f(4, 64, 3
         check(f"refuses {name}", False)
     except ops.Unsupported:
         check(f"refuses {name}", True)
+from p150a_kernels.config import FIDELITY  # noqa: E402
+from p150a_kernels.ops import attention_ring as ring  # noqa: E402
+
+lse = f(4, 64)
+kept = lambda level: ring.Rows(lse, torch.tensor(FIDELITY[level]))
+for name, given, more, asked in (("nothing says what the forward ran in", lse, {}, None), ("another fidelity than the forward", kept("HiFi2"), {"fidelity": "HiFi3"}, None),
+                                 ("P150A_ATTENTION_ORDINARY against rows", kept("HiFi3"), {}, "HiFi2"), ("P150A_ATTENTION_ORDINARY against fidelity=", lse, {"fidelity": "HiFi2"}, "HiFi3")):
+    os.environ.pop("P150A_ATTENTION_ORDINARY", None)
+    os.environ.update({"P150A_ATTENTION_ORDINARY": asked} if asked else {})
+    try:
+        ring.ordinary(*(f(4, 64, 32).bfloat16() for _ in range(5)), given, **more)
+        check(f"ordinary ring: {name} is an error", False)
+    except ValueError as e:
+        check(f"ordinary ring: {name} is an error", not isinstance(e, ops.Unsupported), e)
+os.environ.pop("P150A_ATTENTION_ORDINARY", None)
+for level in ("LoFi", "HiFi4"):
+    try:
+        ring.ordinary(*(f(4, 64, 32).bfloat16() for _ in range(5)), kept(level))
+        check(f"ordinary ring: {level} is refused", False)
+    except ops.Unsupported as e:
+        check(f"ordinary ring: {level} is refused", "not tested in " + level in str(e), e)
+try:
+    ring.precise(*(f(4, 64, 32),) * 4, fidelity="HiFi2")
+    check("precise ring: only HiFi4", False)
+except ops.Unsupported as e:
+    check("precise ring: only HiFi4", "not tested" in str(e), e)
 print("checks", n, "failed", len(bad), bad)
 sys.exit(bool(bad))

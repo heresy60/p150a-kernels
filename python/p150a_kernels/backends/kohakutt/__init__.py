@@ -1,6 +1,6 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: library, device, grid, synchronize, storage_format, version, build_id, LIBRARY and the tile kernels addcast, norm_rotate, retile, rotate, situ, softmax_bwd."""
+What the shared code uses from a backend: library, device, grid, fidelity, numerics, synchronize, storage_format, version, build_id, LIBRARY and the tile kernels addcast, norm_rotate, retile, rotate, situ, softmax_bwd."""
 import hashlib
 import json
 import os
@@ -52,6 +52,20 @@ def grid():
     import kohakutt.kernels as kk
 
     return tuple(kk.grid())
+
+
+def fidelity():
+    """Name of the fidelity in which a stock operation would be queued now (KTT_FIDELITY, kohakutt.numerics)."""
+    import kohakutt
+
+    return kohakutt.current_numerics().fidelity
+
+
+def numerics(fidelity):
+    """Context in which the stock operations are queued in this fidelity."""
+    import kohakutt
+
+    return kohakutt.numerics(fidelity=fidelity)
 
 
 def synchronize():

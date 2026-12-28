@@ -7,7 +7,7 @@ Training results per model:
 - [Krea 2](models/krea2.md)
 - [MOSS-Image](models/moss.md)
 
-This page has the times of the kernels themselves, which depend on the layer sizes and not on the model. One p150a, 110 cores, `kohakutt` 0.1.0. `LoKrTile` (without `base=`), `gated_add`, `situ` and `norm_rotate` were measured on 2026-12-26, the rest on 2026-12-25.
+This page has the times of the kernels themselves, which depend on the layer sizes and not on the model. One p150a, 110 cores, `kohakutt` 0.1.0. The matrix multiplications and `LoKrTile` (without `base=`) were measured on 2026-12-28 with version 0.4.0. `gated_add`, `situ` and `norm_rotate` are from 2026-12-26 and the rest from 2026-12-25. Of those, `Down` and `LoKrTile` with `base=` also use the multicasts that changed in 0.4.0, and we did not measure them again.
 
 ## Kernels on their own
 
@@ -15,17 +15,17 @@ This page has the times of the kernels themselves, which depend on the layer siz
 
 | Kernel | Operation | Before | After | Change |
 |---|---|---:|---:|---:|
-| `tile_map_gemm` | x @ W, head merge + 6144 -> 6144 | 1.628 | 1.398 | -14.1% |
-| `sum_gemm` | base + LoRA up, 6144 -> 6144 | 2.237 | 1.725 | -22.9% |
-| `multi_gemm` | two outputs, 6144 -> 1536 + 1536 | 1.119 | 0.775 | -30.8% |
+| `tile_map_gemm` | x @ W, head merge + 6144 -> 6144 | 1.633 | 1.438 | -11.9% |
+| `sum_gemm` | base + LoRA up, 6144 -> 6144 | 2.235 | 1.634 | -26.9% |
+| `multi_gemm` | two outputs, 6144 -> 1536 + 1536 | 1.107 | 0.781 | -29.4% |
 | `lora_up_bwd` | LoRA up backward (dH, dB), N 6144 | 1.330 | 0.300 | -77.4% |
 | `lora_up_bwd` | LoRA up backward (dH, dB), N 16384 | 3.482 | 0.488 | -86.0% |
 | `Down` | LoRA down forward + backward, 6144 -> 32 | 1.870 | 0.700 | -62.6% |
 | `Down` | LoRA down forward + backward, 16384 -> 32 | 5.010 | 2.060 | -58.9% |
-| `LoKrTile`, `mcast=True` | LoKr forward + backward, 6144 -> 6144 | 10.960 | 2.533 | -76.9% |
-| `LoKrTile`, `mcast=True` | LoKr forward + backward, 6144 -> 1536 | 6.800 | 1.068 | -84.3% |
-| `LoKrTile` | LoKr forward + backward, 6144 -> 16384 | 14.546 | 5.446 | -62.6% |
-| `LoKrTile` | LoKr forward + backward, 16384 -> 6144 | 14.211 | 5.004 | -64.8% |
+| `LoKrTile`, `mcast=True` | LoKr forward + backward, 6144 -> 6144 | 10.957 | 2.578 | -76.5% |
+| `LoKrTile`, `mcast=True` | LoKr forward + backward, 6144 -> 1536 | 6.825 | 1.080 | -84.2% |
+| `LoKrTile` | LoKr forward + backward, 6144 -> 16384 | 14.566 | 5.456 | -62.5% |
+| `LoKrTile` | LoKr forward + backward, 16384 -> 6144 | 14.217 | 4.990 | -64.9% |
 | `LoKrTile`, `base=` | LoKr + base output, 768 x 2048 factor | 2.365 | 1.598 | -32.4% |
 | `silu_bwd` | SiLU backward, width 16384 | 5.832 | 1.585 | -72.8% |
 | `gated_add` | h + g \* z | 0.686 | 0.433 | -36.9% |
@@ -54,7 +54,7 @@ Small inputs (around 100 tokens) can be slower than the stock operations.
 
 ### Accuracy of `attention_backward`
 
-Worst relative error against fp64 on inputs from real training steps of the blocks that use it. "Before" (left) is the same formula built from stock operations in fp32.
+Worst relative error against fp64 on inputs from real training steps of the blocks that use it, without the rings. "Before" (left) is the same formula built from stock operations in fp32.
 
 | Model | Method | Rank / factor | Resolution | Images | dq | dk | dv |
 |---|---|---|---|---:|---:|---:|---:|
@@ -63,7 +63,71 @@ Worst relative error against fp64 on inputs from real training steps of the bloc
 | Krea 2 | LoKr | factor 8 | 1024x1024 | 1 (6 steps) | 0.66% -> 0.26% | 23.1% -> 0.53% | 10.8% -> 0.17% |
 | MOSS-Image | LoRA | rank 32 | 512x512 | 20 | 0.42% -> 0.25% | 1.03% -> 0.43% | 0.38% -> 0.14% |
 
-In the Krea 2 block the scores are in the thousands. There the fp32 matrix product alone is off by enough to change which token the softmax picks, so q and k are split into their leading 8 bits and the rest. On the first MOSS-Image input we tried, dq was slightly worse (0.175% -> 0.189%). On the 20 training images in the table all 60 values got better, so the MOSS-Image results now use this function. For MOSS-Image we have not measured it at 1024x1024.
+In the Krea 2 block the scores are in the thousands. There the fp32 matrix product alone is off by enough to change which token the softmax picks, so q and k are split into their leading 8 bits and the rest. On the first MOSS-Image input we tried, dq was slightly worse (0.175% -> 0.189%). On the 20 training images in the table all 60 values got better, so the MOSS-Image results now use this function. The next section has 26 images at 1024x1024 for both models.
+
+### Attention backward on rings
+
+`ops.attention_ring` keeps the keys on rings of cores and moves packets of query rows around them. It is off by default (`P150A_ATTENTION=ring`).
+
+Time of `attention_backward` for the token counts of our training images at 1024x1024, ms per call, 2026-12-27:
+
+| Model | Query / key heads x 128 | Tokens | Without rings | On rings | Change |
+|---|---:|---:|---:|---:|---:|
+| Krea 2 | 48 / 12 | 4,192 | 143.11 | 54.57 | -61.9% |
+| Krea 2 | 48 / 12 | 3,936 | 125.44 | 47.72 | -62.0% |
+| MOSS-Image | 24 / 24 | 4,141 | 77.03 | 26.66 | -65.4% |
+
+Relative error against fp64 in that block, on inputs from real training steps at 1024x1024 with 26 images. Each cell is dq / dk / dv.
+
+| Model | Backward | Median | Worst image |
+|---|---|---:|---:|
+| Krea 2 | Formulas from stock operations | 0.607 / 1.229 / 1.329% | 1.122 / 33.011 / 25.409% |
+| Krea 2 | `attention_backward` | 0.218 / 0.216 / 0.091% | 0.238 / 0.528 / 0.850% |
+| Krea 2 | `attention_backward` on rings | 0.099 / 0.136 / 0.091% | 0.117 / 0.506 / 0.832% |
+| MOSS-Image | Formulas from stock operations | 0.432 / 0.447 / 0.220% | 1.340 / 1.470 / 0.549% |
+| MOSS-Image | `attention_backward` | 0.281 / 0.252 / 0.066% | 0.459 / 0.509 / 0.183% |
+| MOSS-Image | `attention_backward` on rings | 0.220 / 0.188 / 0.064% | 0.423 / 0.487 / 0.183% |
+
+`attention_ring.ordinary` replaces the stock backward of ordinary layers. With 24 heads and 4,141 tokens it takes 5.40 ms instead of 6.21 ms in HiFi2, and 6.47 ms instead of 7.14 ms in HiFi3. We compared its errors in four MOSS-Image layers with the same 26 images in HiFi2 (range of the medians over the layers):
+
+| Backward | dq | dk | dv |
+|---|---:|---:|---:|
+| Stock | 1.785% to 3.414% | 1.045% to 3.067% | 0.706% to 0.789% |
+| On rings | 1.173% to 2.082% | 0.894% to 1.301% | 0.710% to 0.794% |
+
+- dq and dk got better in all four layers for all 26 images. dv got worse for most images, by at most 0.07 percentage points.
+- On random values the result is different: there dq has 11% to 14% more error than with the stock backward in HiFi2.
+- In training at 1024x1024 the rings save 51 to 52 ms per step with Krea 2 and 84 to 89 ms with MOSS-Image (30 steps, measured in turns). At 512x512 they save 2 to 9 ms.
+
+### Fidelity
+
+The kernels follow the fidelity setting of the stock operations. Relative error against fp64 on random values with 1088 tokens, stock operations -> kernels:
+
+| Kernel | Rank / factor | Fidelity | Output | dX | dA or dW1 | dB or dW2 |
+|---|---|---|---:|---:|---:|---:|
+| LoRA | rank 16 | HiFi2 | 0.507% -> 0.507% | 0.481% -> 0.481% | 1.02% -> 1.02% | 0.815% -> 0.815% |
+| LoRA | rank 32 | HiFi2 | 0.539% -> 0.539% | 0.507% -> 0.507% | 1.01% -> 1.01% | 0.810% -> 0.810% |
+| LoRA | rank 64 | HiFi2 | 0.592% -> 0.592% | 0.555% -> 0.555% | 1.02% -> 1.02% | 0.812% -> 0.812% |
+| LoRA | rank 16 | HiFi4 | 0.237% -> 0.237% | 0.243% -> 0.243% | 0.117% -> 0.117% | 0.152% -> 0.152% |
+| LoRA | rank 32 | HiFi4 | 0.238% -> 0.238% | 0.244% -> 0.244% | 0.117% -> 0.117% | 0.153% -> 0.153% |
+| LoRA | rank 64 | HiFi4 | 0.239% -> 0.239% | 0.246% -> 0.246% | 0.117% -> 0.117% | 0.152% -> 0.152% |
+| LoKr, w2 768 x 768 | factor 8 | HiFi2 | 1.10% -> 1.10% | 1.30% -> 1.30% | 1.26% -> 1.26% | 1.22% -> 1.22% |
+| LoKr, w2 384 x 1024 | factor 16 | HiFi2 | 1.04% -> 1.04% | 1.24% -> 1.24% | 1.36% -> 1.36% | 1.17% -> 1.17% |
+| LoKr, w2 768 x 768 | factor 8 | HiFi4 | 0.282% -> 0.255% | 0.254% -> 0.228% | 0.193% -> 0.194% | 0.124% -> 0.087% |
+| LoKr, w2 384 x 1024 | factor 16 | HiFi4 | 0.279% -> 0.252% | 0.251% -> 0.226% | 0.217% -> 0.218% | 0.117% -> 0.082% |
+
+Step times with everything in the given fidelity, medians of steps 5 to 15, one run each, without the attention rings, 2026-12-27:
+
+| Model | Method | Rank / factor | Resolution | HiFi2 | HiFi4 | Change |
+|---|---|---|---|---:|---:|---:|
+| Krea 2 | LoKr | factor 8 | 512x512 | 1.223 s | 1.566 s | +28% |
+| Krea 2 | LoKr | factor 8 | 1024x1024 | 4.349 s | 6.116 s | +41% |
+| MOSS-Image | LoRA | rank 32 | 512x512 | 0.427 s | 0.494 s | +16% |
+| MOSS-Image | LoRA | rank 32 | 1024x1024 | 1.652 s | 2.189 s | +33% |
+
+- `KTT_FIDELITY` also changes the stock operations of the model, such as its base layers and its attention. So this is not the cost of the kernels alone.
+- The first run in a new fidelity takes longer, because the LoKr sizes are checked again. For Krea 2 with factor 8 this took 35 s at 512x512 and 153 s at 1024x1024, once.
+- We have not trained to the end in HiFi4, so we do not know whether it improves the trained images.
 
 ### Functions without new device code
 
@@ -81,11 +145,11 @@ In the Krea 2 block the scores are in the thousands. There the fp32 matrix produ
 
 ## LoKr sizes of other widths
 
-LoKr sizes used by models of width 3072, 3840, 4096, 4608 and 6144 were tested on random values with factor 4, 8 and 16 at 1088 and 4160 tokens (108 cases). All pass the rules in the README. Forward plus backward of one adapter layer takes 37% to 91% less time than with the stock operations.
+LoKr sizes used by models of width 3072, 3840, 4096, 4608 and 6144 were tested again on random values with the kernels of 0.4.0, with factor 4, 8 and 16 at 1088 and 4160 tokens and four of them also at 4096 (110 cases). All pass the rules in the README. Forward plus backward of one adapter layer takes 38% to 92% less time than with the stock operations. During this test the process ended once with a segmentation fault, right after a stock operation had reported that it does not fit in L1. The card kept working, and the same size passed three times afterwards. The likely cause is the work queue of Kohaku-TT 0.1.0: after an operation fails, work that is already queued can still run without the missing result. This needs a program that catches such an error and goes on, as the check of a new LoKr size does.
 
 ## Clock and power
 
-Averages over the 500-step trainings with the kernels, without the pauses and the first 90 seconds.
+Averages over 500-step trainings with the kernels of version 0.3.0, without the pauses and the first 90 seconds. Not measured again for 0.4.0.
 
 | Model | Method | Rank / factor | Resolution | Board power | Clock |
 |---|---|---|---|---:|---:|

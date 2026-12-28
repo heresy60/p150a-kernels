@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from Kohaku-TT 0.1.0 (https://github.com/KohakuBlueleaf/Kohaku-TT), aten/matmul/ktt_gemm/a_writer.cpp, Apache License 2.0, and modified. The original file has no copyright
+// line. The changes are this project's, see LICENSE and NOTICE.
+
 // X supply and output writer of the GEMM engine (RISCV_0, NoC 1). Follows the multicast order of Kohaku-TT ktt_gemm/a_writer.cpp (Apache-2.0).
 // X is read by computing source tensor and tile number per segment: 0 concatenate, 1 merge heads, 2 K tile table.
 // Output columns go to a different tensor per split. An output block is written after the first X of the next block has been passed on.
@@ -150,9 +155,10 @@ void kernel_main() {
                     if (receivers > 0) {
                         noc_semaphore_wait(word(ready), receivers);
                         noc_semaphore_set(word(ready), 0);
+                        noc_async_write_barrier();  // the multicast before must have arrived everywhere (hardware bug, see lokr_fused.cpp)
                         noc_async_write_multicast(
-                            base, get_noc_multicast_addr(sx, sy, ex, ey, base), block * tile, receivers
-                        );
+                            base, get_noc_multicast_addr(sx, sy, ex, ey, base), block * tile, receivers, true
+                        );  // linked: data and signal reserve the path once
                         noc_async_writes_flushed();
                         noc_semaphore_set_multicast(
                             valid, get_noc_multicast_addr(sx, sy, ex, ey, valid), receivers

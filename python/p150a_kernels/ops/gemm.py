@@ -1,6 +1,6 @@
 """16 tile_map_gemm, 1 sum_gemm, 19 multi_gemm. All three call one C++ GEMM engine (cpp/ops/gemm/gemm.cpp) with different tile addresses.
 
-Common arguments: fidelity (default HiFi2 = the Kohaku-TT default), kb (K accumulation block; bits only match if it equals the stock one; 0 = the rule of Kohaku-TT),
+Common arguments: fidelity (default: the current setting of the stock operations, see runtime.launch.fidelity), kb (K accumulation block; bits only match if it equals the stock one; 0 = the rule of Kohaku-TT),
 plan (bm, bn, nbh, nbw, sh, sw), grid (max columns, rows), one_d (-1 = automatic)."""
 import torch
 
@@ -68,7 +68,8 @@ def _launch(tensors, spec, shapes, dtype, dtypes=None):
     return core.launch("gemm", tensors, spec, sizes, [SCALAR[d] for d in dtypes or [dtype] * len(shapes)])
 
 
-def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=None, fidelity="HiFi2", kb=0, plan=None, grid=None, one_d=-1):
+@auto.scoped
+def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=None, fidelity=None, kb=0, plan=None, grid=None, one_d=-1):
     """Multiplies W with several X joined along K (concat), merged heads (head_merge) or reordered K tiles (a permutation list) without copying the input.
 
     inputs: a tensor or a list. head_merge takes one [B, H, T, D] -> [B, T, N].  Permutation: a list of K tile numbers of the joined input."""
@@ -78,9 +79,9 @@ def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=No
     _mode(mode)
     if mode == "auto":
         _same_device([*xs, w_kn])
-        again = lambda **k: tile_map_gemm(xs, w_kn, mapping=mapping, out_dtype=out_dtype, fidelity=fidelity, plan=plan, grid=grid, one_d=one_d, **k)
+        again = lambda **k: tile_map_gemm(xs, w_kn, mapping=mapping, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
         name = mapping if isinstance(mapping, str) else "perm" + ",".join(map(str, mapping))
-        return auto.call("tile_map_gemm", (name, fidelity, str(out_dtype), *_sig([*xs, w_kn])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
+        return auto.call("tile_map_gemm", (name, str(out_dtype), *_sig([*xs, w_kn])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
     if mode == "reference":
         return reference.tile_map(xs, w_kn, mapping, out_dtype)
     head, table, kind = (0, 0, 0), (), 0
@@ -107,11 +108,12 @@ def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=No
     xs = [plain(x) for x in xs]
     widths = [k // 32] if kind == 1 else [x.shape[-1] // 32 for x in xs]
     seg = _seg(k // 32, widths, core.tile_bytes(xs[0]), core.tile_bytes(w), kb=kb, map=kind, head=head, table=table)
-    spec = _spec(mt, [seg], [tiles(w_kn.shape[1])], dtype, fidelity=fidelity, w_nk=nk, plan=plan, grid=grid, one_d=one_d)
+    spec = _spec(mt, [seg], [tiles(w_kn.shape[1])], dtype, fidelity=core.fidelity(fidelity, "gemm"), w_nk=nk, plan=plan, grid=grid, one_d=one_d)
     return _launch([*xs, w], spec, [(*lead, w_kn.shape[1])], dtype)[0]
 
 
-def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False, fidelity="HiFi2", kbs=None, plan=None, grid=None, one_d=-1):
+@auto.scoped
+def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False, fidelity=None, kbs=None, plan=None, grid=None, one_d=-1):
     """sum(X_i @ W_i). By default each product accumulates on its own like the stock version, rounds to rounds[i], and they are added in order (inside L1).
     direct=True runs all K through one fp32 accumulation (the value can differ if the stock version rounded separately)."""
     pairs = list(pairs)
@@ -125,8 +127,8 @@ def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False,
     if mode == "auto":
         flat = [t for p in pairs for t in p]
         _same_device(flat)
-        again = lambda **k: sum_gemm(pairs, out_dtype=out_dtype, rounds=rounds, direct=direct, fidelity=fidelity, plan=plan, grid=grid, one_d=one_d, **k)
-        return auto.call("sum_gemm", (fidelity, direct, str(dtype), *map(str, rounds), *_sig(flat)), lambda: again(mode="reference"), lambda kb: again(kbs=[kb] * len(pairs)))
+        again = lambda **k: sum_gemm(pairs, out_dtype=out_dtype, rounds=rounds, direct=direct, plan=plan, grid=grid, one_d=one_d, **k)
+        return auto.call("sum_gemm", (direct, str(dtype), *map(str, rounds), *_sig(flat)), lambda: again(mode="reference"), lambda kb: again(kbs=[kb] * len(pairs)))
     if mode == "reference":
         return reference.sum_of(pairs, rounds, dtype)
     lead, segs, xs, ws, flags = None, [], [], [], set()
@@ -142,11 +144,12 @@ def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False,
         raise Unsupported("mixed weight storage directions (KN / NK)")
     if len(pairs) > 4:
         raise Unsupported("at most 4 products")
-    spec = _spec(rows((*lead, 1)), segs, [tiles(n)], dtype, fidelity=fidelity, direct=direct, w_nk=flags.pop(), plan=plan, grid=grid, one_d=one_d)
+    spec = _spec(rows((*lead, 1)), segs, [tiles(n)], dtype, fidelity=core.fidelity(fidelity, "gemm"), direct=direct, w_nk=flags.pop(), plan=plan, grid=grid, one_d=one_d)
     return _launch([*xs, *ws], spec, [(*lead, n)], dtype)[0]
 
 
-def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity="HiFi2", kb=0, plan=None, grid=None, one_d=-1):
+@auto.scoped
+def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity=None, kb=0, plan=None, grid=None, one_d=-1):
     """Y_i = X @ W_i for one X in one program. X is read once per group of cores and shared. The outputs are separate tensors."""
     ws = list(weights_kn)
     if not ws:
@@ -154,8 +157,8 @@ def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity="HiFi2"
     _mode(mode)
     if mode == "auto":
         _same_device([x, *ws])
-        again = lambda **k: multi_gemm(x, ws, out_dtype=out_dtype, fidelity=fidelity, plan=plan, grid=grid, one_d=one_d, **k)
-        return auto.call("multi_gemm", (fidelity, str(out_dtype), *_sig([x, *ws])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
+        again = lambda **k: multi_gemm(x, ws, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
+        return auto.call("multi_gemm", (str(out_dtype), *_sig([x, *ws])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
     if mode == "reference":
         return reference.multi(x, ws)
     lead, dtype = _check([x]), out_dtype or x.dtype
@@ -168,7 +171,7 @@ def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity="HiFi2"
         raise Unsupported("at most 8 outputs")
     x, kt = plain(x), x.shape[-1] // 32
     seg = _seg(kt, [kt], core.tile_bytes(x), core.tile_bytes(stored[0][0]), kb=kb)
-    spec = _spec(rows((*lead, 1)), [seg], [tiles(w.shape[1]) for w in ws], dtype, fidelity=fidelity, w_nk=stored[0][1], plan=plan, grid=grid, one_d=one_d)
+    spec = _spec(rows((*lead, 1)), [seg], [tiles(w.shape[1]) for w in ws], dtype, fidelity=core.fidelity(fidelity, "gemm"), w_nk=stored[0][1], plan=plan, grid=grid, one_d=one_d)
     return tuple(_launch([x, *(w for w, _ in stored)], spec, [(*lead, w.shape[1]) for w in ws], dtype))
 
 

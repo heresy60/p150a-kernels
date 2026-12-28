@@ -6,23 +6,23 @@
   {
    "kernel": "tile_map_gemm",
    "operation": "x @ W, head merge + 6144 -> 6144",
-   "before": 1.6284,
-   "after": 1.3983,
-   "date": "2026-12-25"
+   "before": 1.6329,
+   "after": 1.4378,
+   "date": "2026-12-28"
   },
   {
    "kernel": "sum_gemm",
    "operation": "base + LoRA up, 6144 -> 6144",
-   "before": 2.2369,
-   "after": 1.7247,
-   "date": "2026-12-25"
+   "before": 2.2354,
+   "after": 1.6341,
+   "date": "2026-12-28"
   },
   {
    "kernel": "multi_gemm",
    "operation": "two outputs, 6144 -> 1536 + 1536",
-   "before": 1.1195,
-   "after": 0.7749,
-   "date": "2026-12-25"
+   "before": 1.1069,
+   "after": 0.7812,
+   "date": "2026-12-28"
   },
   {
    "kernel": "lora_up_bwd",
@@ -55,30 +55,30 @@
   {
    "kernel": "LoKrTile, mcast=True",
    "operation": "LoKr forward + backward, 6144 -> 6144",
-   "before": 10.96,
-   "after": 2.533,
-   "date": "2026-12-26"
+   "before": 10.957,
+   "after": 2.578,
+   "date": "2026-12-28"
   },
   {
    "kernel": "LoKrTile, mcast=True",
    "operation": "LoKr forward + backward, 6144 -> 1536",
-   "before": 6.8,
-   "after": 1.068,
-   "date": "2026-12-26"
+   "before": 6.825,
+   "after": 1.08,
+   "date": "2026-12-28"
   },
   {
    "kernel": "LoKrTile",
    "operation": "LoKr forward + backward, 6144 -> 16384",
-   "before": 14.546,
-   "after": 5.446,
-   "date": "2026-12-26"
+   "before": 14.566,
+   "after": 5.456,
+   "date": "2026-12-28"
   },
   {
    "kernel": "LoKrTile",
    "operation": "LoKr forward + backward, 16384 -> 6144",
-   "before": 14.211,
-   "after": 5.004,
-   "date": "2026-12-26"
+   "before": 14.217,
+   "after": 4.99,
+   "date": "2026-12-28"
   },
   {
    "kernel": "LoKrTile, base=",

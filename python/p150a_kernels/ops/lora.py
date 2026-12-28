@@ -9,7 +9,8 @@ from ..runtime.launch import plain
 from . import gemm
 
 
-def lora_up_bwd(g, h, b_rn, *, scale=1.0, mode="strict", fidelity="HiFi2", block=0):
+@auto.scoped
+def lora_up_bwd(g, h, b_rn, *, scale=1.0, mode="strict", fidelity=None, block=0):
     """dH = g @ B^T, dB = h^T @ g. g [.., M, N], h [.., M, r], B [r, N] -> (dH [.., M, r], dB [r, N]) fp32.
     If B is a transposed view of [N, r] storage (F.linear(h, B)), it computes g^T @ h in the order of the stock autograd and views it transposed.
     scale must be 1 (if the stock version scales g first, pass the scaled g)."""
@@ -24,22 +25,22 @@ def lora_up_bwd(g, h, b_rn, *, scale=1.0, mode="strict", fidelity="HiFi2", block
         raise Unsupported("M and N must be multiples of 32")
     g, h = plain(g), plain(h)
     b, nr = gemm._weight(b_rn, r)
-    spec = [core.FIDELITY[fidelity], g.numel() // 32 // n, n // 32, core.tiles(r), core.tile_bytes(g), core.tile_bytes(h), core.tile_bytes(b), block, int(nr)]
+    spec = [core.FIDELITY[core.fidelity(fidelity, "lora")], g.numel() // 32 // n, n // 32, core.tiles(r), core.tile_bytes(g), core.tile_bytes(h), core.tile_bytes(b), block, int(nr)]
     sizes = [h.dim(), *h.shape, 2, *((n, r) if nr else (r, n))]
     dh, db = core.launch("lora_up_bwd", [g, h, b], spec, sizes, [core.SCALAR[torch.float32]] * 2)
     return dh, db.t() if nr else db
 
 
-def lora_up_bwd_separate(g, h, b_rn, *, kb=0):
+def lora_up_bwd_separate(g, h, b_rn, *, kb=0, fidelity=None):
     """lora_up_bwd as two programs, one for dH and one for dB. Slower than lora_up_bwd where that fits, but each needs less L1, so it takes ranks that lora_up_bwd refuses (there 2 to 3 times faster than the stock operations).
-    dB is h^T @ g: in the operand order of the stock autograd (g^T @ h) a wide N does not fit in L1. At HiFi2 this order has 1.4 times the error of the stock version, at HiFi4 about a tenth of it, for 1 to 4% more time.
+    dB is h^T @ g: in the operand order of the stock autograd (g^T @ h) a wide N does not fit in L1. At HiFi2 this order has 1.4 times the error of the stock version, at HiFi4 about a tenth of it, for 1 to 4% more time. So dB is always computed in HiFi4, and `fidelity` is that of dH.
     dH is bit-identical to the stock version if kb is its K accumulation block."""
     from .lokr import token_gram
 
     r, n = b_rn.shape
     if r % 32 or n % 32 or g.shape[-2] % 32:
         raise Unsupported("M, N and r must be multiples of 32")
-    return gemm.tile_map_gemm(g, b_rn.t(), out_dtype=torch.float32, kb=kb), token_gram(h, g, m=r, n=n, fidelity="HiFi4")
+    return gemm.tile_map_gemm(g, b_rn.t(), out_dtype=torch.float32, kb=kb, fidelity=core.fidelity(fidelity, "lora")), token_gram(h, g, m=r, n=n, fidelity="HiFi4")
 
 
 def _kbs(k):

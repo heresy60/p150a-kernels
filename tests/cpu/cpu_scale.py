@@ -3,6 +3,7 @@ Then the scale is left out or applied twice on purpose, and the same comparison 
 The card programs are replaced by the same formulas on the CPU. The autograd code, which is where the scale enters, is the real one."""
 import os
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
@@ -76,7 +77,8 @@ def stand_in(fused=True):
     al.lora_dx = lambda g, dh, x, a, weight: g @ weight + (dh @ a).to(x.dtype)
     al.lora_up_bwd = lambda g, h, b_rn: (g.to(f32) @ b_rn.t(), h.reshape(-1, h.shape[-1]).t() @ g.reshape(-1, g.shape[-1]).to(f32))
     al.sum_gemm = lambda pairs, *, out_dtype, rounds, kbs: sum((x @ w).to(d) for (x, w), d in zip(pairs, rounds)).to(out_dtype)
-    al.registry = SimpleNamespace(backend=lambda: SimpleNamespace(addcast=SimpleNamespace(add=lambda y, d: y + d.to(y.dtype))))
+    al.tile_map_gemm = lambda x, w, *, out_dtype, kb=0: x.to(out_dtype) @ w.to(out_dtype)
+    al.registry.backend = lambda: SimpleNamespace(addcast=SimpleNamespace(add=lambda y, d: y + d.to(y.dtype)), fidelity=lambda: "HiFi2", numerics=lambda fidelity: nullcontext())
     launch.grid_key = lambda: ("test",)
     ak.mix, ak.mm_mix, ak.slice_gram, ak._gram, ak.fused_backward = mix, mm_mix, slice_gram, gram, fused_backward
     ak.gemm_add = lambda g, weight, acc: g @ weight + acc
@@ -90,8 +92,8 @@ K, N, RANK = 384, 256, 32
 class LoRA:
     names = ("dX", "dA", "dB")
 
-    def __init__(self):
-        self.x, self.a, self.b = rnd(1, T, K, dt=bf), rnd(RANK, K, by=0.05), rnd(N, RANK, by=0.05)
+    def __init__(self, rank=RANK):
+        self.x, self.a, self.b = rnd(1, T, K, dt=bf), rnd(rank, K, by=0.05), rnd(N, rank, by=0.05)
         self.w, self.g = rnd(N, K, dt=bf, by=0.01), rnd(1, T, N, dt=bf)
 
     def leaves(self, double=False):

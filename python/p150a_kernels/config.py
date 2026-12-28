@@ -8,6 +8,13 @@ BYTES = {torch.bfloat16: 2048, torch.float32: 4096}  # bytes of one stored tile
 BFP8_BYTES = 1088
 SCALAR = {torch.bfloat16: 15, torch.float32: 6}  # at::ScalarType numbers
 FIDELITY = {"LoFi": 0, "HiFi2": 1, "HiFi3": 2, "HiFi4": 3}
+TESTED = {  # the fidelities in which tests/card compares each group of kernels with fp64 and the stock operations. Any other one is refused
+    "gemm": ("HiFi2", "HiFi3", "HiFi4"),
+    "lora": ("HiFi2", "HiFi4"),
+    "lokr": ("HiFi2", "HiFi4"),
+    "attention": ("HiFi2", "HiFi3"),
+    "precise attention": ("HiFi4",),
+}
 BUDGET = 1343488  # circular buffer budget per core (bytes; still fits with Ethernet dispatch)
 
 

@@ -10,6 +10,7 @@ os.environ["KTT_GEMM"] = "1"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
 import kohakutt
 import torch
+from record import ran
 
 from p150a_kernels.autograd import lokr_sizes as L
 from p150a_kernels.autograd.lokr import LoKrTile
@@ -47,7 +48,8 @@ for tokens in [int(v) for v in sys.argv[1].split(",")]:
         e0, e1 = m.errors(want), m.errors(got)
         bits = [torch.equal(a, b) for a, b in zip(got, want)]
         exact = m.stock(exact=True)[0]
-        fine = [torch.equal(m.exact(0, way.kb), exact[0]), torch.equal(m.exact(1, None if way.fused else way.kb_back), exact[1])]  # uneven values, before rounding to bf16
+        uneven = [m._try(lambda i=i, kb=kb: m.exact(i, kb)) for i, kb in enumerate((way.kb, None if way.fused else way.kb_back))]  # before rounding to bf16. Taking more L1 than training, they may not fit
+        fine = [v is not None and torch.equal(v, e) for v, e in zip(uneven, exact)]
         limits = [v * 1.03 for v in e0]
         ok = all(b or way.note for b in bits[:2] + fine) and all(b <= a for a, b in zip(m.loose(limits) if piece else limits, e1)) and piece == way.piece
         if piece:  # the same pieces as the stock version: the sums are grouped alike, so the strict limit applies
@@ -71,5 +73,9 @@ for tokens in [int(v) for v in sys.argv[1].split(",")]:
         print(f"SIZE {tokens} {text} {'PASS' if ok else 'DIFF'} kb {way.kb}/{s // 32} back {way.kb_back}/{r // 32} 13 {'on' if way.fused else 'off'} 21 {'on' if way.add else 'off'} piece {piece} | same bits y {bits[0]} dX {bits[1]} fp32 {fine[0]} {fine[1]} | "
               f"error stock/ours y {e0[0]:.4e}/{e1[0]:.4e} dX {e0[1]:.4e}/{e1[1]:.4e} dW1 {e0[2]:.3e}/{e1[2]:.3e} dW2 {e0[3]:.3e}/{e1[3]:.3e} | forward+backward {a:.2f} -> {b:.2f} ms ({100 * (b / a - 1):+.0f}%) | check {took:.1f} s {way.note}", flush=True)
         del m, want, got
+now, record = kohakutt.current_numerics().fidelity, ran()
+print("the programs ran in", sorted(record))
+if {v for _, v in record} != {now}:
+    bad.append(f"a program did not run in {now}")
 print("failed", len(bad), bad)
 sys.exit(bool(bad))

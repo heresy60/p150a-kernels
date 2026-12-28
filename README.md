@@ -8,14 +8,18 @@ Kernels that speed up LoRA and LoKr training on the Tenstorrent **p150a** (Black
 - **Off by default.** A kernel only runs where you call it.
 - Host code and device kernels are written in C++. The kernels marked "no build needed" use the Python kernel DSL of Kohaku-TT instead. There is no model code in this repository.
 
+**Please update from version 0.3.2 or earlier.** Those versions can, in rare cases, stop the card during LoKr training. See [Limits](#limits).
+
 Design: [docs/architecture.md](docs/architecture.md)
 
 ## Training step
 
-Median time of one training step on one p150a with 110 cores and batch 1, version 0.3.0, 2026-12-26. Settings differ between models, so compare only within a table.
+Median time of one training step on one p150a with 110 cores and batch 1, version 0.4.0. Settings differ between models, so compare only within a table.
 
-- **Stock operations** and **With the kernels**: one image, both measured in turns.
-- **500-step training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. \* 2,500 steps instead of 500.
+- **Stock operations** and **With the kernels**: one image. The stock operations were measured on 2026-12-26 and the kernels on 2026-12-27. Nothing that the stock operations use changed in between.
+- **With the kernels** includes the [attention backward on rings](docs/results.md#attention-backward-on-rings), which is off by default.
+- **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that we did not train with this version and setting.
+- The multicasts were fixed after these measurements ([Limits](#limits)). We measured six of the settings again, and their step times changed by less than 1%.
 - Pauses to cool the card are not counted. With the kernels the card lowers its clock: [clock and power](docs/results.md#clock-and-power).
 
 **Test environment**
@@ -29,34 +33,36 @@ Median time of one training step on one p150a with 110 cores and batch 1, versio
 | Host | AMD Ryzen 7 9700X, 32 GB RAM, Ubuntu 24.04 |
 | Software | `kohakutt` 0.1.0 (TT-Metal v0.81.1), PyTorch 2.15.0, Python 3.13 |
 
-A warm chip runs at a lower clock, so the same training can be faster with better cooling. MOSS-Image LoRA rank 32 at 1024x1024 took 1.55 s at 60 to 64 °C and 1.63 s at 76 to 80 °C.
+A warm chip runs at a lower clock, so the same training can be faster with better cooling. With version 0.3.0, MOSS-Image LoRA rank 32 at 1024x1024 took 1.55 s at 60 to 64 °C and 1.63 s at 76 to 80 °C.
 
 ### Krea 2
 
-| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | 500-step training |
+| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | Real training |
 |---|---|---|---|---:|---:|---:|---:|
-| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.494 s | 1.40x | 3.471 s |
-| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.991 s | 1.34x | 1.015 s |
-| Krea 2 | LoKr | factor 8 | 1024x1024 | 7.309 s | 4.377 s | 1.67x | 4.358 s |
-| Krea 2 | LoKr | factor 8 | 512x512 | 2.043 s | 1.202 s | 1.70x | 1.226 s |
-| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.567 s | 2.08x | - |
-| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.288 s | 2.06x | - |
-| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.627 s | 1.42x | - |
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.479 s | 1.41x | - |
+| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.998 s | 1.33x | - |
+| Krea 2 | LoKr | factor 8 | 1024x1024 | 7.309 s | 4.350 s | 1.68x | 4.298 s (500 steps) |
+| Krea 2 | LoKr | factor 8 | 512x512 | 2.043 s | 1.202 s | 1.70x | 1.219 s (1,750 steps) |
+| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.514 s | 2.10x | - |
+| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.280 s | 2.07x | - |
+| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.627 s \* | 1.42x | - |
 
-Memory, accuracy, and why some attention blocks run in HiFi4: [docs/models/krea2.md](docs/models/krea2.md)
+\* Version 0.3.0, not measured again.
+
+Other LoRA ranks, memory, accuracy, and why some attention blocks run in HiFi4: [docs/models/krea2.md](docs/models/krea2.md)
 
 ### MOSS-Image
 
-| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | 500-step training |
+| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | Real training |
 |---|---|---|---|---:|---:|---:|---:|
-| MOSS-Image | LoRA | rank 32 | 1024x1024 | 6.247 s | 1.631 s | 3.83x | 1.656 s |
-| MOSS-Image | LoRA | rank 32 | 512x512 | 1.630 s | 0.368 s | 4.43x | 0.392 s \* |
-| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 2.026 s | 4.46x | 2.057 s |
-| MOSS-Image | LoKr | factor 8 | 512x512 | 2.929 s | 0.471 s | 6.22x | 0.489 s \* |
-| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.942 s | 5.94x | 1.973 s |
-| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.454 s | 8.70x | 0.472 s \* |
+| MOSS-Image | LoRA | rank 32 | 1024x1024 | 6.247 s | 1.537 s | 4.07x | 1.572 s (500 steps) |
+| MOSS-Image | LoRA | rank 32 | 512x512 | 1.630 s | 0.361 s | 4.52x | 0.386 s (2,500 steps) |
+| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 1.942 s | 4.65x | - |
+| MOSS-Image | LoKr | factor 8 | 512x512 | 2.930 s | 0.463 s | 6.32x | - |
+| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.854 s | 6.22x | - |
+| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.446 s | 8.85x | - |
 
-This includes less recomputation on the model side. What saved how much, memory and accuracy: [docs/models/moss.md](docs/models/moss.md)
+This includes less recomputation on the model side. What saved how much, other LoRA ranks, memory and accuracy: [docs/models/moss.md](docs/models/moss.md)
 
 ## Kernels
 
@@ -68,8 +74,9 @@ Times per kernel: [docs/results.md](docs/results.md)
 |  | `sum_gemm([(x, w), ...])` | A sum of matrix multiplications in one program (base + LoRA) | Bit-identical |
 |  | `multi_gemm(x, [w, ...])` | Several multiplications that share one input | Bit-identical when the K blocks match |
 | **LoRA** | `lora.lora_up_bwd(g, h, b)` | dH and dB of the LoRA up projection in one program | Differs in the last digits |
+|  | `lora.lora_up_bwd_separate(g, h, b)` | The same in two programs, for ranks and widths that do not fit in one | dH bit-identical when the K blocks match. dB always runs in HiFi4 |
 |  | `autograd.lora.Down` | LoRA down projection and its gradients straight from a bf16 input, without an fp32 copy | Bit-identical |
-| **LoKr** | `autograd.lokr.LoKrTile` | LoKr forward and backward without stacking, unstacking or format conversion | Output and dX bit-identical, dW1 and dW2 differ in the last digits |
+| **LoKr** | `autograd.lokr.LoKrTile` | LoKr forward and backward without stacking, unstacking or format conversion | Output and dX bit-identical in HiFi2, dW1 and dW2 differ in the last digits |
 |  | `LoKrTile` with `mcast=True` | dX and dW2 in one program. The intermediate never goes to DRAM | dX bit-identical to `LoKrTile` without it |
 |  | `LoKrTile` with `base=` | Adds the output of the base layer in the last stage of LoKr | Bit-identical |
 | **Element-wise** | `ops.elementwise.silu_bwd(g, x)` | SiLU backward in one program | Bit-identical |
@@ -81,6 +88,8 @@ Times per kernel: [docs/results.md](docs/results.md)
 |  | `scale_bwd(d, z, a, shift)`, or `gated_add` and `modulate` with `bwd=True` | Backward of `gated_add` and `modulate` in one program: `d * a`, the sum of `d * z` and the sum of `d` over the tokens | Bit-identical |
 |  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))` with h and g in the two halves of x, and its gradient. fp32 inside, no build needed | Bit-identical |
 | **Attention** | `ops.attention.attention_backward(grad, q, k, v, keys=, chunk=)` | dq, dk and dv in fp32 for layers whose queries look almost only at one token, where the usual fused backward is too inaccurate. Softmax, row sums and dS run in one program, no build needed | Not bit-identical. On real inputs the worst error fell from 30% to 0.6% |
+|  | `ops.attention_ring.precise(grad, q, k, v, keys=)` | The same backward on rings of cores, always in HiFi4. `attention_backward` uses it if `P150A_ATTENTION=ring` is set and the shape fits | Not bit-identical. On 26 real inputs at 1024x1024 the median errors of dq and dk were 22% to 55% smaller than with `attention_backward` |
+|  | `ops.attention_ring.ordinary(grad, q, k, v, out, lse)` | Backward of an ordinary attention layer on rings of cores, in the fidelity of its forward | Not bit-identical. On real inputs the errors of dq and dk were smaller than with the stock backward, and that of dv up to 0.07 percentage points larger |
 |  | `ops.attention.split_heads`, `join_heads` | `[1, L, H*D]` <-> `[H, L, D]` by whole tiles, for any token count | Bit-identical |
 |  | `ops.norm.norm_rotate(x, w, cos, sin)`, `norm_rotate_bwd` | RMSNorm over each head of 128 values and the rotary embedding of a query or key, in one program each way, no build needed | Bit-identical, except for inputs with fewer rows of heads than cores and for values below 1e-34 |
 | **Tiles (no build needed)** | `retile.stack`, `retile.unstack` | Stacks the slices of the last axis (and back) and converts bf16 <-> fp32 in one step | Bit-identical |
@@ -88,7 +97,7 @@ Times per kernel: [docs/results.md](docs/results.md)
 |  | `rotate.rotate(x, cos, sin, shape)` | Rotary position embedding (half-split) in one program instead of six | Bit-identical |
 | **Checkpointing** | `autograd.kept` | Keeps forward outputs so that checkpoint recomputation skips the matrix multiplication. Uses more memory | Bit-identical |
 
-The LoKr kernels check a new size by themselves. The first time a size is met (w1, w2 and token count), it is compared once with the stock operations on random values, which takes 1 to 10 seconds, and the result is stored in `~/.cache/p150a_kernels/`. y and dX must have the same bits even before rounding to bf16, and the errors of dW1 and dW2 against fp64 must not exceed those of the stock operations. If the stock block does not fit in L1, the error decides instead of the bits. `mcast=True` and `base=` only take effect where they are faster. Sizes for models of width 3072, 3840, 4096, 4608 and 6144 with factor 4, 8 and 16 are already in `configs/lokr/`. If a side of w1 is over 16 or a side of w2 is not a multiple of 32, or if a size does not pass, `Unsupported` is raised and the caller should run the stock operation. Some token counts do not fit in L1 with the stock operation: `autograd.lokr_sizes.stock_piece` returns how many tokens it can take at once. `P150A_LOKR_SIZES=known` turns the check off.
+The LoKr kernels check a new size by themselves. The first time a size is met (w1, w2, token count and fidelity), it is compared once with the stock operations on random values, which takes 1 to 10 seconds, and the result is stored in `~/.cache/p150a_kernels/`. y and dX must have the same bits even before rounding to bf16, and the errors of dW1 and dW2 against fp64 must not exceed those of the stock operations. If the stock block does not fit in L1, or in HiFi4, where the bits differ, the error decides instead. `mcast=True` and `base=` only take effect where they are faster. Sizes for models of width 3072, 3840, 4096, 4608 and 6144 with factor 4, 8 and 16 are already in `configs/lokr/`. If a side of w1 is over 16 or a side of w2 is not a multiple of 32, or if a size does not pass, `Unsupported` is raised and the caller should run the stock operation. Some token counts do not fit in L1 with the stock operation: `autograd.lokr_sizes.stock_piece` returns how many tokens it can take at once. `P150A_LOKR_SIZES=known` turns the check off.
 
 Some functions need no new device code: they get faster by calling existing operations differently.
 
@@ -99,6 +108,7 @@ Some functions need no new device code: they get faster by calling existing oper
 | `autograd.lora.SumUpDown` | One LoRA layer: base dX and adapter dX in one program | Bit-identical |
 | `autograd.lokr.LoKrLinear` | One LoKr layer: the same | About one element in a million differs in the last digits |
 | `lora_down(x, a, wide=True)` | Spreads the rows of a narrow product over all cores | Bit-identical |
+| `autograd.lora.whole_tiles(weight, dim)` | Pads A or B with zeros if the rank is not a multiple of 32, and cuts the gradient back to the rank | The parameter and the saved file keep their size |
 | `LoKrTile` with `drop_z=True` | Skips writing an intermediate that the first checkpointed forward throws away | Bit-identical |
 | `autograd.cut.DropHead` | Backward of a slice that drops leading tokens | Bit-identical |
 
@@ -148,6 +158,19 @@ The examples show how to use the kernels in a layer.
 
 Inputs a kernel cannot handle are refused with `Unsupported` before anything reaches the card. Fall back to the stock operation in that case.
 
+## Settings
+- **LoRA rank.** Tested with rank 8, 16, 32, 64, 96 and 128. The layers `UpAdd`, `SumUp` and `SumUpDown` compute the backward of B in one program if it fits in L1, in two if it does not, and with the stock operations if neither fits. `autograd.lora.sum_layout` finds the layout of the summed forward. If the rank is not a multiple of 32, pass A and B through `autograd.lora.whole_tiles(weight, dim)` first. In 1,404 comparisons with fp64 the errors of the output, dX, dA and dB were at most 1.02 times those of the stock operations. Step times: [Krea 2](docs/models/krea2.md#other-lora-ranks), [MOSS-Image](docs/models/moss.md#other-lora-ranks).
+- **Adapter scale.** For LoRA pass `autograd.lora.scaled(B, alpha / rank)` as B. For LoKr pass `scale=` to `forward_lokr` and `replay_lokr`: the factor to apply inside, or `1` if your code already multiplies their output. If `layer.scale` is not 1 and `scale=` is missing, they raise `ValueError`. A scale other than 1 costs one small product per layer and pass, up to 4% of a 512x512 LoRA step.
+- **Fidelity.** The matrix, LoRA and LoKr kernels follow `KTT_FIDELITY` and `kohakutt.numerics`, as the stock operations do. The default is HiFi2. A `fidelity=` argument takes precedence. A backward uses the setting at the place where `backward()` is called, not the one around the forward. In a fidelity that the tests do not cover, the kernels raise `Unsupported`, and the caller should run the stock operation. Errors and step times: [docs/results.md](docs/results.md#fidelity).
+- **Attention backward on rings.** Off by default. Set `P150A_ATTENTION=ring` before the package is imported, and `attention_backward` uses the ring wherever the shape fits. `attention_ring.ordinary` only runs where you call it.
+
+| Kernels | Tested fidelities |
+|---|---|
+| Matrix multiplication | HiFi2, HiFi3, HiFi4 |
+| LoRA, LoKr | HiFi2, HiFi4 |
+| `attention_ring.ordinary` | HiFi2, HiFi3 |
+| `attention_ring.precise` | always HiFi4 |
+
 ## Recommended setting: `KTT_NORM_DYNAMIC=0`
 `F.rms_norm` of `kohakutt` 0.1.0 sometimes returns one wrong tile row (32 rows) without raising an error. We reproduced it with PyTorch and `kohakutt` alone, so it can happen without this package too. Inputs in bf16, which `ops.rms_norm` uses, hit it more often than fp32. We have not seen it with `KTT_NORM_DYNAMIC=0`:
 
@@ -162,8 +185,10 @@ A training run gave bit-identical losses and weights with and without the settin
 - Verified on the p150a only. The core grid and the free L1 are read from the device, but the element-wise kernels reproduce the rounding of this card. Run the tests first on any other card.
 - The default layout uses 110 cores (11 x 10). Tuned plans for 120 cores are included, but the runtime they need is not.
 - Run one program at a time on the card. Stopping a running program with `SIGKILL` can leave the card in need of a reset.
-- **Settings covered so far.** Measured with LoRA rank 32 and alpha equal to the rank, LoKr with a full w2 (scale 1), and HiFi2. Version 0.3.2 adds other adapter scales. For LoRA pass `autograd.lora.scaled(B, alpha / rank)` as B. For LoKr pass `scale=` to `forward_lokr` and `replay_lokr`: the factor to apply inside, or `1` if your code already multiplies their output. If `layer.scale` is not 1 and `scale=` is missing, they raise `ValueError`. Up to 0.3.1 they ignored `layer.scale` without a message. A scale other than 1 costs one small product per layer and pass, up to 4% of a 512x512 LoRA step. For LoRA ranks too large for `lora_up_bwd`, the layers `UpAdd`, `SumUp` and `SumUpDown` now use two programs, or the stock operations if those do not fit either. `lora_up_bwd` itself still raises `Unsupported` for them. Ranks other than 32 are still slower. `lora_up_bwd` and the LoKr kernels run in HiFi2 even if `KTT_FIDELITY` or `kohakutt.numerics` asks for more. So do `tile_map_gemm`, `sum_gemm` and `multi_gemm`, unless you pass `fidelity=`. Support is planned.
-- **Unexplained stops.** On 2026-12-26 the card stopped responding twice during Krea 2 LoKr training at 512x512, in steps 19 and 20 (`device timeout in fetch queue wait`). Each time it needed a reset. We do not know the cause: kernels of this package and stock operations were both running at that point. We could not reproduce it. With the kernels of version 0.3.0 the same settings, photos and seed passed 66 runs of 30 steps, each in a new process and all with bit-identical losses. These include three runs right after the four 1024x1024 trainings that came before the first stop, and three right after a card reset. While reviewing the code we found that `lokr_fused` was the only one of our multicasts that did not wait for the data to leave the core before sending the signal. Version 0.3.1 adds this wait (`noc_async_writes_flushed`), as the other kernels already do. Results are bit-identical and step times stay within 0.5%. With the change, ten more runs also passed. This does not show that the missing wait caused the stops. Save checkpoints regularly.
+- **Not measured.** Training to the end in HiFi4 (we ran 5 to 16 steps, with Krea 2 LoKr factor 8 and MOSS-Image LoRA rank 32), training to the end with a LoRA rank other than 32, and the attention rings, the new ranks and the higher fidelities on 120 cores. LoKr was only measured with a full w2.
+- **Hidden keys in `attention_backward`.** When you pass `keys=`, a token that should be hidden may not be hidden completely if its score is higher than those of the remaining tokens by about 10,000 or more. The ring method (`P150A_ATTENTION=ring`) is not affected. A fix is planned for the next version.
+- **Image quality.** We compared images from trainings with two seeds. Trainings differ a lot from one another, and we saw no consistent difference caused by the kernels.
+- **Card stops up to version 0.3.2.** The card can stop responding during LoKr training (`device timeout in fetch queue wait`) and then needs a reset. We saw this three times in Krea 2 LoKr training at 512x512, in steps 19, 20 and 747. The third time we read the state of the cores: all of them were in `lokr_fused`, and three of its multicasts were stuck. The likely cause is a documented hardware bug of Blackhole with multicasts that reserve their path, but this is not proven. Version 0.4.0 follows the rules that avoid the bug ([details](docs/architecture.md#multicasts)). In a test that only repeats this backward, the old kernel stopped once in about 197,000 calls, and the fixed one ran 1,401,000 calls without a stop. As the old kernel stopped only once, there is still a chance of about 12% that this was luck (calculated). Save checkpoints regularly.
 
 ## License
-Apache License 2.0. Parts are adapted from the matrix multiplication kernel of Kohaku-TT, see [NOTICE](NOTICE). This is not an official Tenstorrent or Kohaku-TT project.
+Apache License 2.0. Parts are adapted from Kohaku-TT and TT-Metalium, see [NOTICE](NOTICE). This is not an official Tenstorrent or Kohaku-TT project.

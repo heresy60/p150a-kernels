@@ -1,4 +1,5 @@
 """Rules of autograd/lokr_sizes.py without a card: which plan comes out for given bits, errors and times. python cpu_lokr_sizes.py"""
+import json
 import os
 import sys
 import tempfile
@@ -137,8 +138,8 @@ class Card(torch.Tensor):  # looks like a card tensor
 
 
 L.core.grid_key = lambda: (11, 10)
-L.registry.backend = lambda: type("B", (), {"version": staticmethod(lambda: "1"), "build_id": staticmethod(lambda: BUILD[0])})
-BUILD, made = ["a"], []
+L.registry.backend = lambda: type("B", (), {"version": staticmethod(lambda: "1"), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
+BUILD, LEVEL, made = ["a"], ["HiFi2"], []
 
 
 class Stand(Fake):
@@ -171,6 +172,24 @@ L.PLANS.clear()
 BUILD[0] = "b"
 L.plan(w1, w(256, 128), card(64))
 check("other kernels: checked again", len(made) == 3)
+keys = lambda: set(L._load(L.FILE, True))
+check("the key of a HiFi2 result has no fidelity in it", keys() == {"11x10|8x8|128x256|rs|64"}, keys())
+LEVEL[0] = "HiFi4"
+L.plan(w1, w(256, 128), card(64))
+check("HiFi4 is checked separately and stored next to HiFi2", made.pop()[2:6] == (256, 128, False, 64) and len(made) == 3 and keys() == {"11x10|8x8|128x256|rs|64", "11x10|8x8|128x256|rs HiFi4|64"}, keys())
+L.plan(w1, w(768, 768), card(64, 6144))
+check("HiFi4: the table by hand is not used", len(made) == 4 and made.pop()[2:4] == (768, 768), made)
+LEVEL[0] = "HiFi3"
+try:
+    L.plan(w1, w(256, 128), card(64))
+    check("HiFi3 is refused", False)
+except Unsupported:
+    check("HiFi3 is refused", len(made) == 3)
+LEVEL[0] = "HiFi2"
+BUILD[0] = "d"
+L.PLANS.clear()
+check("a result of another build is checked again", L.plan(w1, w(256, 128), card(64)) == first and made.pop()[2:6] == (256, 128, False, 64) and len(made) == 3, made)
+check("and replaces the file of that build", keys() == {"11x10|8x8|128x256|rs|64"} and L._version(True)["kernels"] == "d", keys())
 for name, args in (("width not a multiple of 32", (w1, w(240, 128), card(64, 1920))), ("w1 too large", (torch.zeros(32, 32), w(64, 128), card(64))), ("tokens", (w1, w(256, 128), card(48)))):
     try:
         L.plan(*args)

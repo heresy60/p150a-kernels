@@ -10,7 +10,7 @@ namespace p150a {
         // Configuration: fidelity T (groups of 32 tokens) P Q Rt St w2-transposed G-bytes X-bytes, fixed layout values gr qh supply (-1 automatic, 0 everyone, 1 idle cores only)
         struct Fused {
             uint32_t fidelity, t, p, q, rt, st, w2t, gb, xb;
-            uint32_t gr, groups, n, w, qh, kb, sc, first_owner, each, depth, gdepth, share, cr, rounds, c, sh, sw, dh, dw, l1;
+            uint32_t gr, groups, n, w, qh, kb, sc, first_owner, owners, each, depth, gdepth, share, cr, rounds, c, sh, sw, dh, dw, l1;
         };
         void sub(uint32_t a, uint32_t b, uint32_t& h, uint32_t& w) {
             h = w = 1;
@@ -39,7 +39,9 @@ namespace p150a {
                     v.gr = gr, v.qh = qh, v.groups = std::min(gy / gr, f.t), v.n = gx * gr, v.w = ceil_div(f.st, v.n), v.each = ceil_div(f.t, v.groups);
                     const uint32_t used = ceil_div(f.st, v.w);
                     if (supply == 1 && used == v.n) continue;
-                    v.first_owner = supply == 1 ? used : 0;
+                    // Only cores in the lowest row of a group send. NoC 1 runs upwards, so a sender in a higher row would reach the rows below it by going around the whole column, through the rows of all other groups.
+                    // Broadcasts that reserve their path must not meet another broadcast in a router (hardware bug, NOC_CMD_PATH_RESERVE in the maker's NoC documentation)
+                    v.first_owner = (supply == 1 ? used : 0) / gr * gr + gr - 1, v.owners = ceil_div(v.n - v.first_owner, gr);
                     sub(qh, v.w, v.sh, v.sw), sub(v.w, v.kb, v.dh, v.dw);
                     v.share = ceil_div(v.w * f.rt, v.groups);
                     bool ok = false;
@@ -48,7 +50,7 @@ namespace p150a {
                         for (const uint32_t split : {1u, 2u, 4u, 8u}) {
                             v.depth = depth, v.gdepth = gdepth, v.cr = ceil_div(v.share, split), v.rounds = ceil_div(v.share, v.cr), v.c = v.cr * v.rounds;
                             const uint64_t bytes = 4096ull * (2 * v.w * f.rt + (1 + depth + (f.w2t ? 0 : 1)) * qh * v.kb + v.groups * v.cr + qh * v.w + 3)
-                                + 2048ull * f.p * f.q + uint64_t(f.gb) * gdepth * f.p * v.sc + uint64_t(f.xb) * 5 * qh * v.w;
+                                + uint64_t(tt::tile_size(kron_format(f.fidelity))) * f.p * f.q + uint64_t(f.gb) * gdepth * f.p * v.sc + uint64_t(f.xb) * 5 * qh * v.w;
                             if (bytes <= budget) {
                                 v.l1 = bytes, ok = true;
                                 break;
@@ -60,7 +62,7 @@ namespace p150a {
                     // Whether idle cores should supply (supply 1) is hard to predict from this, so autograd/lokr_sizes.py times both
                     const double slices = f.q / qh, chunks = double(v.each) * slices * (f.rt / v.kb), made = 19.0 * qh * v.kb * f.p;
                     const double eat = 8.0 * (2 * qh + 1) * v.kb * v.w + 2.2 * qh * (f.w2t ? v.w : v.kb) + 330, send = 510.0 * qh * v.kb + 1100;
-                    const double work = supply == 1 ? std::max(eat, made / (v.n - used)) : eat + made / v.n;
+                    const double work = supply == 1 ? std::max(eat, made / v.owners) : eat + made / v.owners;
                     const double cores = chunks * (v.depth > 1 ? std::max(send, work) : send + work) + made;
                     // G is read from DRAM again for every slice of Q rows, X and dX once
                     const double dram = double(f.t) * (double(f.gb) * f.p * f.rt * slices + 2.0 * f.xb * f.q * f.st) / 360;
@@ -74,7 +76,7 @@ namespace p150a {
         std::string text(const Fused& f, uint32_t gx, uint32_t gy) {
             std::ostringstream o;
             o << "fused device " << gx << "x" << gy << " groups " << f.groups << " x (" << gx << "x" << f.gr << ") t/group " << f.each << " s/core " << f.w << " consumers " << ceil_div(f.st, f.w)
-              << " suppliers " << f.n - f.first_owner << " chunk " << f.qh << "x" << f.kb << " reduce " << f.groups << "x" << f.cr << "x" << f.rounds << " cb " << f.l1;
+              << " suppliers " << f.owners << " chunk " << f.qh << "x" << f.kb << " reduce " << f.groups << "x" << f.cr << "x" << f.rounds << " cb " << f.l1;
             return o.str();
         }
         std::string explain(const Spec& s, uint32_t gx, uint32_t gy, uint32_t b) { return text(plan(s, gx, gy, b), gx, gy); }
@@ -120,7 +122,7 @@ namespace p150a {
             add_cb(desc, all, 2, f.qh * f.w, xf);
             add_cb(desc, all, 3, 1, fp);
             add_cb(desc, all, 4, f.w * f.rt, fp);
-            add_cb(desc, all, 5, f.p * f.q, tt::DataFormat::Float16_b);
+            add_cb(desc, all, 5, f.p * f.q, kron_format(f.fidelity));
             add_cb(desc, all, 6, f.qh * f.kb, fp);
             add_cb(desc, all, 7, f.depth * f.qh * f.kb, fp);
             if (!f.w2t) add_cb(desc, all, 8, f.qh * f.kb, fp);
@@ -134,10 +136,10 @@ namespace p150a {
             }
             Args common;
             for (const auto& x : t) common.push_back(x.buffer()->address());
-            common.insert(common.end(), {f.p, f.q, f.rt, f.st, f.qh, f.kb, f.w, f.sc, f.w2t, f.n, f.first_owner, f.groups, f.c, f.cr, f.rounds, f.sh, f.sw});
+            common.insert(common.end(), {f.p, f.q, f.rt, f.st, f.qh, f.kb, f.w, f.sc, f.w2t, f.n, f.first_owner, f.gr, f.owners, f.groups, f.c, f.cr, f.rounds, f.sh, f.sw});
             desc.kernels.push_back(data_kernel("fused_dm.cpp", 1, cores, dm, common, t[0], {{"READER", "1"}}));
             desc.kernels.push_back(data_kernel("fused_dm.cpp", 0, cores, dm, common, t[0]));
-            auto k = compute_kernel("fused_compute.cpp", all, f.fidelity, {f.p, f.q, f.rt, f.qh, f.kb, f.w, f.sc, f.w2t, f.n, f.first_owner, f.groups, f.cr, f.sh, f.sw, f.dh, f.dw}, {24, 25});
+            auto k = compute_kernel("fused_compute.cpp", all, f.fidelity, {f.p, f.q, f.rt, f.qh, f.kb, f.w, f.sc, f.w2t, f.first_owner, f.gr, f.owners, f.groups, f.cr, f.sh, f.sw, f.dh, f.dw}, {24, 25});
             k.runtime_args = cp;
             desc.kernels.push_back(k);
             return desc;

@@ -1,3 +1,42 @@
+# SPDX-FileCopyrightText: © 2023 Tenstorrent USA, Inc.
+# SPDX-FileCopyrightText: © 2026 Tenstorrent USA, Inc.
+# SPDX-FileCopyrightText: © 2025 Jason Davies <jason@jasondavies.com>
+# SPDX-FileCopyrightText: © 2026 Jason Davies <jason@jasondavies.com>
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The lines above are those of TT-Metalium's ckernel_sfpu_tanh.h, ckernel_sfpu_exp.h, ckernel_sfpu_recip.h and ckernel_sfpu_binary.h (Blackhole). The vector functions of this file
+# are adapted from them and were modified. The rest of the file is this project's, see LICENSE and NOTICE.
+#
+# The exponential inside the sigmoid follows _sfpu_exp_fp32_accurate_ of ckernel_sfpu_exp.h, which carries this notice:
+#
+# The _sfpu_exp_fp32_accurate_ code is derived from code by Norbert Juffa.
+#
+# Copyright (c) 2015-2021, Norbert Juffa
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+#
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+# HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 """SiTU, a gated activation, in one device kernel each way (p150a_tiles::situ, p150a_tiles::situ_bwd).
 
 y = (B tanh(g/B) sigmoid(g)) * (A tanh(h/A)), A = up, B = gate. h and g are the two halves of the last axis of one tensor, h first. The kernels read both halves from that

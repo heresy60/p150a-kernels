@@ -5,6 +5,7 @@
 
 #include "api/dataflow/dataflow_api.h"
 #include "hostdevcommon/common_values.hpp"
+#include "kron.hpp"
 
 namespace {
     volatile tt_l1_ptr uint32_t* word(uint32_t a) {
@@ -12,7 +13,7 @@ namespace {
     }
 }  // namespace
 
-// Common: addresses of G X w1 w2 dX dB, P Q Rt St qh kb w sc, w2 stored transposed, group size n, first supplier, members (group count), c cr rounds, sh sw.
+// Common: addresses of G X w1 w2 dX dB, P Q Rt St qh kb w sc, w2 stored transposed, group size n, first supplier, distance to the next one, number of suppliers, members (group count), c cr rounds, sh sw.
 // Core: own index, t0 t-count, n0, active, group index, rectangle count, per rectangle (4 + receiver count), n group coordinates, member coordinates.
 void kernel_main() {
     uint32_t at = 0;
@@ -20,12 +21,12 @@ void kernel_main() {
     [[maybe_unused]] const uint32_t g_addr = next(), x_addr = next(), w1_addr = next(), w2_addr = next(), dx_addr = next(), db_addr = next();
     const uint32_t p_n = next(), q_n = next(), rt = next(), st = next(), qh = next(), kb = next(), w = next();
     [[maybe_unused]] const uint32_t sc = next(), w2_t = next();
-    const uint32_t n = next(), first_owner = next(), members = next(), c = next(), cr = next(), rounds = next();
+    const uint32_t n = next(), first_owner = next(), step = next(), owners = next(), members = next(), c = next(), cr = next(), rounds = next();
     [[maybe_unused]] const uint32_t sh = next(), sw = next();
     const uint32_t me = get_arg_val<uint32_t>(0), t0 = get_arg_val<uint32_t>(1), tn = get_arg_val<uint32_t>(2), n0 = get_arg_val<uint32_t>(3);
     const bool active = get_arg_val<uint32_t>(4) != 0;
     const uint32_t group = get_arg_val<uint32_t>(5), rects = get_arg_val<uint32_t>(6), coords = 7 + 5 * rects;
-    const uint32_t kblks = rt / kb, halves = q_n / qh, chunks = tn * halves * kblks, owners = n - first_owner, chunk = qh * kb, tiles = w * rt;
+    const uint32_t kblks = rt / kb, halves = q_n / qh, chunks = tn * halves * kblks, chunk = qh * kb, tiles = w * rt;
     const auto member = [&](uint32_t o) { return get_arg_val<uint32_t>(coords + n + o); };
     constexpr auto dram = TensorAccessorArgs<0>();
     constexpr uint32_t cb_g = 0, cb_x = 1, cb_b = 4, cb_own = 6, cb_u = 7, cb_dx = 16, cb_db = 17, cb_recv = 25, cb_part = 26;
@@ -63,7 +64,7 @@ void kernel_main() {
             cb_push_back(cb_g, p_n * sc);
         }
     };
-    uint32_t mine = me >= first_owner ? me - first_owner : chunks;
+    uint32_t mine = me >= first_owner && (me - first_owner) % step == 0 ? (me - first_owner) / step : chunks;
     if (mine < chunks) {
         feed(mine);
     }
@@ -111,26 +112,9 @@ void kernel_main() {
     }
 #else
     {
-        constexpr uint32_t cb_k = 5, cb_w = 3;  // kron tiles are truncated to bf16: SrcB in HiFi2 only uses the top 7 mantissa bits, so the product is the same (bits checked on the card)
-        const uint32_t tile = get_tile_size(cb_k), w_at = get_write_ptr(cb_w), k_at = get_write_ptr(cb_k);
-        noc_async_read_page(0, TensorAccessor(dram, w1_addr, get_tile_size(cb_w)), w_at);
+        constexpr uint32_t cb_k = 5, cb_w = 3;
         cb_reserve_back(cb_k, p_n * q_n);
-        for (uint32_t i = 0; i < tile / 4; ++i) {
-            word(k_at)[i] = 0;
-        }
-        for (uint32_t i = 1; i < p_n * q_n; ++i) {
-            noc_async_read(get_noc_addr(k_at), k_at + i * tile, tile);
-        }
-        noc_async_read_barrier();
-        auto k = reinterpret_cast<volatile tt_l1_ptr uint16_t*>(k_at);
-        for (uint32_t q = 0; q < q_n; ++q) {
-            for (uint32_t p = 0; p < p_n; ++p, k += tile / 2) {
-                const uint16_t v = word(w_at)[(p / 16 * 2 + q / 16) * 256 + p % 16 * 16 + q % 16] >> 16;
-                for (uint32_t i = 0; i < 16; ++i) {
-                    k[i * 17] = v, k[768 + i * 17] = v;
-                }
-            }
-        }
+        p150a::kron_tiles(TensorAccessor(dram, w1_addr, get_tile_size(cb_w)), get_write_ptr(cb_w), get_write_ptr(cb_k), get_tile_size(cb_k), q_n, p_n, true);  // tile (q, p) = w1[p, q] * I32
         cb_push_back(cb_k, p_n * q_n);
     }
     const uint32_t ready = get_semaphore(0), valid = get_semaphore(1), u_tile = get_tile_size(cb_u), dx_tile = get_tile_size(cb_dx);
@@ -157,7 +141,7 @@ void kernel_main() {
         }
     };
     for (uint32_t b = 0; b < chunks; ++b) {
-        const uint32_t owner = first_owner + b % owners;
+        const uint32_t owner = first_owner + b % owners * step;
         while (!cb_pages_reservable_at_back(cb_u, chunk)) {
             drain();
         }
@@ -181,9 +165,10 @@ void kernel_main() {
                         continue;
                     }
                     const uint32_t x0 = get_arg_val<uint32_t>(a), y0 = get_arg_val<uint32_t>(a + 1), x1 = get_arg_val<uint32_t>(a + 2), y1 = get_arg_val<uint32_t>(a + 3);
-                    noc_async_write_multicast(from, get_noc_multicast_addr(x0, y0, x1, y1, to), bytes, count);
+                    noc_async_write_multicast(from, get_noc_multicast_addr(x0, y0, x1, y1, to), bytes, count, true);  // linked: data and signal reserve the path once
                     noc_async_writes_flushed();  // The data leaves this core before the signal does. The source (CB and valid) stays untouched until the barrier below
                     noc_semaphore_set_multicast(valid, get_noc_multicast_addr(x0, y0, x1, y1, valid), count);
+                    noc_async_write_barrier();  // a broadcast that is not linked to the one before may only start when that one has arrived everywhere, otherwise the NoC can hang
                 }
             }
             noc_async_write(from, get_noc_addr(to), bytes);  // multicast leaves out the sender, so this core's share is copied separately

@@ -59,7 +59,7 @@ if "sum_gemm" in which:
     from p150a_kernels import addcast
     x, w, h, b = tt(r(2, 64, 384)), tt(r(384, 160)), tt(r(2, 64, 32, dt=f32)), tt(r(32, 160, dt=f32) * 1e-2)
     check("1 bf16 + fp32 (adapter)", pk.sum_gemm([(x, w), (h, b)], out_dtype=bf, rounds=[bf, f32]), addcast.add(one(x, w), one(h, b)))
-    check("1 cancellation", pk.sum_gemm([(x, w), (x, tt(-w.cpu()))]), torch.zeros(2, 64, 160, dtype=bf))
+    check("1 cancellation", pk.sum_gemm([(x, w), (x, tt(-w.cpu()))]), torch.zeros(2, 64, 160, dtype=bf) if kohakutt.current_numerics().fidelity == "HiFi2" else (x @ w) + (x @ tt(-w.cpu())))  # above HiFi2 the stock operations leave a little too
     refuse("1 N mismatch", lambda: pk.sum_gemm([(x, w), (x, tt(r(384, 32)))])); refuse("1 empty list", lambda: pk.sum_gemm([]))
 if "multi_gemm" in which:
     for ns in ((96, 32, 64), (64, 96), (33, 1, 64, 95), (512, 32), (32,)):

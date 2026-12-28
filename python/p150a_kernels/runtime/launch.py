@@ -2,7 +2,7 @@
 import torch
 
 from ..backends import registry
-from ..config import BFP8_BYTES, BUDGET, BYTES, FIDELITY, SCALAR, Unsupported  # noqa: F401
+from ..config import BFP8_BYTES, BUDGET, BYTES, FIDELITY, SCALAR, TESTED, Unsupported  # noqa: F401
 from .stats import reset_stats, stats  # noqa: F401
 
 
@@ -13,6 +13,18 @@ def ops():
 
 def grid_key():
     return registry.backend().grid()
+
+
+def fidelity(given=None, kernel=None):
+    """Name of the fidelity to run in: `given`, or without it the one a stock operation would be queued in now (KTT_FIDELITY, kohakutt.numerics).
+    Ask when the program is queued, as the stock operations do. A backward, and the recomputation of a checkpoint inside it, then take the setting that holds where backward() was called;
+    that of the forward does not carry over (tests/card/card_fidelity.py). kernel: a key of TESTED, to refuse a fidelity it was not tested in."""
+    name = given or registry.backend().fidelity()
+    if name not in FIDELITY:
+        raise ValueError(f"unknown fidelity {name}")
+    if kernel and name not in TESTED[kernel]:
+        raise Unsupported(f"{kernel} is not tested in {name}, only in {' and '.join(TESTED[kernel])}")
+    return name
 
 
 def rectangle(workers):

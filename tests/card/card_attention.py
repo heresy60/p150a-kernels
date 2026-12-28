@@ -65,6 +65,35 @@ with kohakutt.numerics(fidelity="HiFi4"):
             check(f"{name} {part}", a.shape == w.shape and rel(a, w) < max(1.05 * rel(b, w), 1e-3), rel(a, w), "stock", rel(b, w))
         if masked:
             check(f"{name} no gradient for hidden keys", not got[1][:, 40:75].cpu().any() and not got[2][:, 40:75].cpu().any())
+# the ring kernel, called directly and through the switch: not less accurate than the steps above, a short last tile and hidden keys included
+from p150a_kernels.ops import attention_ring as ring  # noqa: E402
+from p150a_kernels.config import Unsupported  # noqa: E402
+
+for heads, kv, length, masked in ((8, 2, 320, True), (4, 4, 333, False), (6, 3, 333, True), (24, 24, 1088, False)):
+    t = inputs(heads, kv, length)
+    keys = torch.arange(length) % 97 > 11
+    card, kc = [x.to(dev) for x in t], keys.to(dev) if masked else None
+    want = ref.attention_backward(*(x.double() for x in t), keys=keys if masked else None)
+    with kohakutt.numerics(fidelity="HiFi4"):
+        old = ops.attention_backward(*card, keys=kc)
+    got = ring.precise(*card, keys=kc)
+    ring.ON = True
+    same = all(torch.equal(a.cpu(), b.cpu()) for a, b in zip(got, ops.attention_backward(*card, keys=kc)))
+    ring.ON = False
+    name = f"ring {heads} {kv} {length} {masked}"
+    check(f"{name} switch", same and ops.USED["ring"], dict(ops.USED))
+    for part, a, b, w in zip(("dq", "dk", "dv"), got, old, want):
+        check(f"{name} {part}", a.shape == w.shape and rel(a, w) < max(1.1 * rel(b, w), 5e-3), rel(a, w), "steps", rel(b, w))
+    if masked:
+        check(f"{name} no gradient for hidden keys", not got[1].cpu()[:, ~keys].any() and not got[2].cpu()[:, ~keys].any())
+g, q, k, v = (torch.zeros(4, 64, D, device=dev) for _ in range(4))
+for name, f in (("63 and 64 tokens", lambda: ring.precise(g, q, k[:, :63], v)), ("bf16", lambda: ring.precise(g, q.to(torch.bfloat16), k, v)), ("keys", lambda: ring.precise(g, q, k, v, keys=torch.ones(63, dtype=torch.bool))),
+                ("width", lambda: ring.precise(*(t[..., :100] for t in (g, q, k, v)))), ("one tile", lambda: ring.precise(*(t[:, :32] for t in (g, q, k, v))))):
+    try:
+        f()
+        check(f"ring refuses {name}", False)
+    except Unsupported:
+        check(f"ring refuses {name}", True)
 # large scores that differ little between the keys: the plain product gets the order of the keys wrong
 q, k = r(4, 512, D, k=8) + 30 * r(1, 1, D), r(4, 512, D, k=8) + 30 * r(1, 1, D)
 want = q.double() @ k.double().mT

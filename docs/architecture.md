@@ -6,7 +6,7 @@ English | [한국어](architecture.ko.md)
 
 | Path | Purpose |
 |---|---|
-| `python/p150a_kernels/ops/` | Kernel calls and input checks: `gemm` (matrix multiplications), `lokr`, `lora`, `elementwise`, `norm` (RMSNorm on bf16, RMSNorm with rotary embedding), `attention` (accurate backward) |
+| `python/p150a_kernels/ops/` | Kernel calls and input checks: `gemm` (matrix multiplications), `lokr`, `lora`, `elementwise`, `norm` (RMSNorm on bf16, RMSNorm with rotary embedding), `attention` (accurate backward), `attention_ring` (attention backward on rings of cores) |
 | `python/p150a_kernels/autograd/` | Gradients: what is saved and in which order it is differentiated. `kept` holds layers that keep forward outputs to skip recomputation, `cut` the slice that drops leading tokens |
 | `python/p150a_kernels/backends/` | `registry.py` selects a backend. `kohakutt/` holds all Python that touches Kohaku-TT, and the build output |
 | `python/p150a_kernels/reference/` | Reference formulas, test cases and pass criteria, written with torch only |
@@ -14,7 +14,7 @@ English | [한국어](architecture.ko.md)
 | `python/p150a_kernels/precision/`, `benchmarking/` | Bitwise comparison of run records, measurement schedules |
 | `python/p150a_kernels/config.py`, `configs/hardware/` | Values that change with the card generation, and measured plans per core grid |
 | `cpp/include/p150a/`, `cpp/core/`, `cpp/primitives/` | Host code and device headers shared by the kernels |
-| `cpp/ops/{gemm,lokr,lora,elementwise}/` | Host code per family, device code in `kernels/` |
+| `cpp/ops/{attention,gemm,lokr,lora,elementwise}/` | Host code per family, device code in `kernels/` |
 | `cpp/bindings/kohakutt/` | Registration of torch operations and programs, pass-through of bfp8 inputs |
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | Tests, kernel benchmarks and plan search, examples, build and run scripts |
 
@@ -22,10 +22,21 @@ English | [한국어](architecture.ko.md)
 1. `ops/` checks shapes and formats and writes the kernel configuration as a list of integers (the spec).
 2. `runtime/launch.py` first makes a plan with the same configuration. If it does not fit the core grid or L1, it raises `Unsupported` and nothing is queued on the card. Several layouts of cores and buffers are possible. Matrix multiplications use a measured plan if there is one for the shape. The fused LoKr backward takes the layout with the lowest estimated cost, which includes data that must be read from DRAM again when L1 is too small to keep it.
 3. The C++ side (`cpp/ops/`) decides the core placement, buffers and arguments and builds the program. The same configuration is reused from the program cache.
-4. The device kernels read tiles from DRAM, calculate and write the result. One core per row or column reads an input and multicasts it to the others.
+4. The device kernels read tiles from DRAM, calculate and write the result. One core per row or column reads an input and multicasts it to the others. The attention rings use no multicast: every core passes packets on to the next one.
+
+## Multicasts
+A documented hardware bug of Blackhole can stop the NoC: a multicast that reserves its path can lose a piece if a router more than two places away refuses the reservation because of another multicast (tt-isa-documentation, `NOC_CMD_PATH_RESERVE`). Up to version 0.3.2 `lokr_fused` could run into this in two ways. The paths of two groups of cores could cross, and a core started its next multicast before the last one was acknowledged. Version 0.4.0 changes both:
+
+- Before every multicast a core waits until its earlier writes are acknowledged. This holds for `lokr_fused`, the matrix multiplications and the W1 gradient of LoKr.
+- The pieces of a block and the signal that announces them are sent as one linked transfer, so the signal cannot arrive before the data.
+- In `lokr_fused` only the core in the bottom row of a group sends, so that no path leaves its group. The paths of the other kernels never crossed.
+
+We could not tell which of the two caused the stops: each change on its own also ran 441,000 calls without one.
 
 ## Precision rules
-- The math fidelity (HiFi2 by default, fp32 accumulation) and the places where values are rounded are the same as in the stock operations at their default setting (HiFi2). There is no option that lowers them. `gated_add` with `way=1` rounds the sum once instead of twice, like a CPU.
+- The matrix products and the LoRA and LoKr kernels run in the math fidelity in which a stock operation would run at that moment (`KTT_FIDELITY`, `kohakutt.numerics`, HiFi2 by default, fp32 accumulation). They read it when a program is queued, so a backward, and the recomputation of a checkpoint inside it, take the setting that holds where `backward()` is called. A `fidelity=` argument goes before the setting. A fidelity that the tests do not cover raises `Unsupported` (`TESTED` in `config.py`).
+- The ordinary attention ring (`attention_ring.ordinary`) runs in the fidelity of its forward, which `attention_ring.rows(lse)` stores. Asking for another one is a `ValueError`. The precise ring and dB of `lora_up_bwd_separate` are always in HiFi4.
+- Values are rounded at the same places as in the stock operations. `gated_add` with `way=1` rounds the sum once instead of twice, like a CPU.
 - A different K block (`kb`) changes the order of summation and therefore the last digits. `auto` compares the bits with the stock operation once per shape, keeps the `kb` that matches, and uses the stock operation if none does.
 - Kernels that cannot be bit-identical (dW1 and dW2 of `LoKrTile`, `lora_up_bwd`, `attention_backward`) are tested against fp64: their error must not exceed that of the stock operations.
 

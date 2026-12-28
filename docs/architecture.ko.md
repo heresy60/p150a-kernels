@@ -6,7 +6,7 @@
 
 | 위치 | 하는 일 |
 |---|---|
-| `python/p150a_kernels/ops/` | 커널 호출과 입력 검사. `gemm`(행렬곱), `lokr`, `lora`, `elementwise`(원소별 계산), `norm`(bf16 RMSNorm, 로터리까지 묶은 RMSNorm), `attention`(정밀한 역전파) |
+| `python/p150a_kernels/ops/` | 커널 호출과 입력 검사. `gemm`(행렬곱), `lokr`, `lora`, `elementwise`(원소별 계산), `norm`(bf16 RMSNorm, 로터리까지 묶은 RMSNorm), `attention`(정밀한 역전파), `attention_ring`(코어 고리에서 하는 어텐션 역전파) |
 | `python/p150a_kernels/autograd/` | 기울기 연결. 무엇을 저장하고 어떤 순서로 미분하는지. `kept`는 순전파 출력을 남겨 재계산을 건너뛰는 층, `cut`은 앞쪽 토큰을 떼는 자르기 |
 | `python/p150a_kernels/backends/` | `registry.py`가 백엔드를 고른다. `kohakutt/`에 Kohaku-TT와 닿는 파이썬과 빌드 결과가 모두 있다 |
 | `python/p150a_kernels/reference/` | 정답 식, 시험 사례, 합격 기준. torch만 쓴다 |
@@ -14,7 +14,7 @@
 | `python/p150a_kernels/precision/`, `benchmarking/` | 실행 기록의 비트 비교, 측정 순서 만들기 |
 | `python/p150a_kernels/config.py`, `configs/hardware/` | 카드 세대마다 달라지는 값과 격자별로 잰 배치 |
 | `cpp/include/p150a/`, `cpp/core/`, `cpp/primitives/` | 여러 커널이 같이 쓰는 호스트 코드와 카드 쪽 헤더 |
-| `cpp/ops/{gemm,lokr,lora,elementwise}/` | 계열별 호스트 코드와 `kernels/`(카드 코드) |
+| `cpp/ops/{attention,gemm,lokr,lora,elementwise}/` | 계열별 호스트 코드와 `kernels/`(카드 코드) |
 | `cpp/bindings/kohakutt/` | torch 연산 등록, 프로그램 등록, bfp8 입력 전달 |
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | 시험, 커널 단독 측정과 배치 찾기, 예제, 빌드와 실행 |
 
@@ -22,10 +22,21 @@
 1. `ops/`가 모양과 형식을 확인하고, 커널 설정을 정수 목록(spec)으로 만든다.
 2. `runtime/launch.py`가 같은 설정으로 배치를 먼저 세워 본다. 코어 격자나 L1에 맞지 않으면 카드에 넣지 않고 `Unsupported`를 낸다. 가능한 배치가 여럿이면 행렬곱은 그 모양을 재 둔 배치가 있을 때 그것을 쓰고, 묶은 LoKr 역전파는 예상 비용이 가장 낮은 것을 고른다. 비용에는 L1이 모자라 DRAM에서 다시 읽어야 하는 양도 들어간다.
 3. C++ 쪽(`cpp/ops/`)이 코어 배치, 버퍼, 인자를 정해 프로그램을 만든다. 같은 설정은 프로그램 캐시에서 다시 쓴다.
-4. 카드 커널이 DRAM의 타일을 직접 읽어 계산하고 결과를 쓴다. 입력은 줄과 열마다 코어 하나가 읽어 나머지에 나눠 준다.
+4. 카드 커널이 DRAM의 타일을 직접 읽어 계산하고 결과를 쓴다. 입력은 줄과 열마다 코어 하나가 읽어 나머지에 나눠 준다. 어텐션 고리는 멀티캐스트를 쓰지 않고 코어마다 묶음을 다음 코어에 넘긴다.
+
+## 멀티캐스트
+Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있다. 길을 예약하는 멀티캐스트가 두 칸 넘게 떨어진 라우터에서 다른 멀티캐스트 때문에 예약을 거절당하면 조각을 잃을 수 있다(tt-isa-documentation의 `NOC_CMD_PATH_RESERVE`). 0.3.2까지의 `lokr_fused`는 두 가지로 여기에 걸릴 수 있었다. 코어 그룹끼리 길이 겹칠 수 있었고, 한 코어가 앞의 멀티캐스트가 확인되기 전에 다음 것을 시작했다. 0.4.0은 둘 다 고쳤다.
+
+- 코어는 멀티캐스트를 하기 전에 앞서 보낸 쓰기가 모두 확인될 때까지 기다린다. `lokr_fused`, 행렬곱, LoKr의 W1 기울기가 이렇게 한다.
+- 블록의 조각들과 그것을 알리는 신호를 한 묶음(linked)으로 보낸다. 그래서 신호가 데이터보다 먼저 도착할 수 없다.
+- `lokr_fused`에서는 그룹의 맨 아랫줄 코어만 보낸다. 그래서 길이 그룹 밖으로 나가지 않는다. 다른 커널의 길은 원래 겹치지 않았다.
+
+둘 중 어느 것이 멈춤의 원인인지는 가리지 못했다. 하나씩만 고친 커널도 441,000번씩 멈추지 않았다.
 
 ## 정밀도 규칙
-- 계산 정밀도(기본 HiFi2, fp32 누산)와 반올림하는 자리는 기본 설정(HiFi2)의 기본 연산과 같다. 낮추는 선택지는 없다. `gated_add`의 `way=1`은 합을 두 번이 아니라 CPU처럼 한 번만 반올림한다.
+- 행렬곱, LoRA, LoKr 커널은 그 순간 기본 연산이 쓸 정밀도로 돈다(`KTT_FIDELITY`, `kohakutt.numerics`, 기본 HiFi2, fp32 누산). 프로그램을 큐에 넣을 때 읽으므로 역전파와 그 안의 체크포인트 재계산은 `backward()`를 부른 곳의 설정을 따른다. `fidelity=` 인자를 주면 그 값이 먼저다. 시험하지 않은 정밀도는 `Unsupported`를 낸다(`config.py`의 `TESTED`).
+- 보통 방식의 어텐션 고리(`attention_ring.ordinary`)는 순전파의 정밀도로 돈다. `attention_ring.rows(lse)`가 그것을 함께 저장한다. 다른 정밀도를 주면 `ValueError`다. 정밀 방식의 고리와 `lora_up_bwd_separate`의 dB는 늘 HiFi4다.
+- 반올림하는 자리는 기본 연산과 같다. `gated_add`의 `way=1`은 합을 두 번이 아니라 CPU처럼 한 번만 반올림한다.
 - K 누산 블록(`kb`)이 다르면 더하는 순서가 달라져 끝자리가 바뀐다. `auto`는 모양마다 처음 한 번 기본 연산과 비트를 비교해 같은 `kb`를 찾고, 없으면 기본 연산을 쓴다.
 - 비트가 같을 수 없는 커널(`LoKrTile`의 dW1과 dW2, `lora_up_bwd`, `attention_backward`)은 fp64 정답과 비교한 오차가 기본 연산보다 커지지 않는지 시험한다.
 

@@ -5,7 +5,7 @@ R=$(cd "$(dirname "$0")/.." && pwd); cd $R; L=${2:-runs/tests/$(date +%Y%m%d_%H%
 judge() { # name exit-code
   if [ $2 = 0 ] && ! grep -qE "failed ([1-9]|\[[^]])|^FAIL|not refused" $L/$1.log; then echo "PASS $1 | $(tail -1 $L/$1.log | cut -c1-140)"; else echo "FAIL $1 (exit $2) $L/$1.log"; bad=1; fi; }
 if [ "$1" = cpu ]; then
-  for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_lora_up cpu/cpu_scale cpu/cpu_reuse backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
+  for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_lora_up cpu/cpu_scale cpu/cpu_ranks cpu/cpu_reuse backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
   $PY -B tests/regression/bitcompare.py --selftest > $L/bitcompare.log 2>&1 & p[${#p[@]}]="$! bitcompare"
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
 [ "$1" = card ] || { echo "cpu | card"; exit 2; }
@@ -26,9 +26,14 @@ one norm_rotate 90 tests/card/card_norm_rotate.py
 one lora 120 tests/card/card_lora.py 1088
 one lora_down 120 tests/card/card_lora_down.py 1088
 one scale 120 tests/card/card_scale.py 1088
+one ranks 120 tests/card/card_ranks.py 1088
 one reuse 120 tests/card/card_reuse.py 1088
 one cache_args 60 tests/card/card_cache_args.py
 one refuse 60 tests/card/card_refuse.py
+one fidelity 150 tests/card/card_fidelity.py
+KTT_FIDELITY=HiFi4 one gemm_hifi4 90 tests/card/card_gemm.py
+KTT_FIDELITY=HiFi4 one ranks_hifi4 120 tests/card/card_ranks.py 1088 16,32,64
+KTT_FIDELITY=HiFi4 one lokr_sizes_hifi4 150 tests/card/card_lokr_sizes.py 1088,4160 8,8,768,768 8,8,2048,768 16,16,384,384 16,16,384,1024
 one selftest_strict 90 -m p150a_kernels selftest --mode strict --out $L
 one selftest_auto 90 -m p150a_kernels selftest --mode auto --out $L
 T=$(mktemp -d); cp -r python/p150a_kernels $T/; unset PYTHONPATH   # Only the package, copied outside the repository: compiles the device kernels from a new path and calls the same program again

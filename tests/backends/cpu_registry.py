@@ -28,8 +28,8 @@ class Library:
     def explain(self, op, spec, gx, gy, budget): Library.seen.append((op, tuple(spec), gx, gy)); return "plan"
     def launch(self, *a): return ["out"]
 class Fake:
-    size = (11, 10)
-    library = staticmethod(lambda: Library()); grid = classmethod(lambda c: c.size); synchronize = staticmethod(lambda: None)
+    size = (11, 10); level = "HiFi2"
+    library = staticmethod(lambda: Library()); grid = classmethod(lambda c: c.size); synchronize = staticmethod(lambda: None); fidelity = classmethod(lambda c: c.level)
 registry._active = ("kohakutt", Fake)
 """
 CASES = {
@@ -91,7 +91,18 @@ Fake.size = (9, 9); assert list(tune.apply(s)) == s  # a grid without tuning rec
 asked = []; one = torch.ones(1)
 for size, shape in (((11, 10), (64, 1088)), ((12, 10), (64, 1088)), ((11, 10), (64, 2048)), ((11, 10), (64, 1088))):
     Fake.size = size; auto.pick("t", shape, lambda: asked.append(size) or one, lambda kb: one)
-assert len(asked) == 3, asked""",
+assert len(asked) == 3, asked
+Fake.level = "HiFi4"; auto.pick("t", (64, 1088), lambda: asked.append("HiFi4") or one, lambda kb: one); assert len(asked) == 4, asked""",
+    "the current fidelity is used, a given one goes first, an untested one is refused": FAKE + """
+from p150a_kernels.runtime import launch
+from p150a_kernels.config import TESTED
+for level in ("LoFi", "HiFi2", "HiFi3", "HiFi4"):
+    Fake.level = level; assert launch.fidelity() == level and launch.fidelity("HiFi2", "lora") == "HiFi2"
+    for kernel, good in TESTED.items():
+        for run in (lambda: launch.fidelity(None, kernel), lambda: launch.fidelity(level, kernel)):
+            if level in good: assert run() == level
+            else: e = error(run); assert type(e) is pk.Unsupported and level in str(e), repr(e)
+e = error(lambda: launch.fidelity("hifi4")); assert type(e) is ValueError, repr(e)""",
     "a library error is not hidden as Unsupported": FAKE + """
 from p150a_kernels import core
 def broken(): raise RuntimeError("test: broken library")

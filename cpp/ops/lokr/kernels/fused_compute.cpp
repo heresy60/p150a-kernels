@@ -10,15 +10,15 @@
 #include "api/compute/transpose.h"
 
 // If w2t is stored as [S, R], dW2^T = X^T U, otherwise dW2 = U^T X: the operand order of the stock autograd (with HiFi2 the order changes the value). Transposes happen inside the core.
-// Common: P Q Rt qh kb w sc w2-transposed n first-supplier members cr, dX subblock sh sw, dB subblock dh dw.  Core: own index, t count, active, own round count.
+// Common: P Q Rt qh kb w sc w2-transposed first-supplier step suppliers members cr, dX subblock sh sw, dB subblock dh dw.  Core: own index, t count, active, own round count.
 void kernel_main() {
     uint32_t at = 0;
     const auto next = [&] { return get_common_arg_val<uint32_t>(at++); };
     const uint32_t p_n = next(), q_n = next(), rt = next(), qh = next(), kb = next(), w = next(), sc = next(), w2_t = next();
-    const uint32_t n = next(), first_owner = next(), members = next(), cr = next(), sh = next(), sw = next(), dh = next(), dw = next();
+    const uint32_t first_owner = next(), step = next(), owners = next(), members = next(), cr = next(), sh = next(), sw = next(), dh = next(), dw = next();
     const uint32_t me = get_arg_val<uint32_t>(0), tn = get_arg_val<uint32_t>(1), rounds = get_arg_val<uint32_t>(3);
     const bool active = get_arg_val<uint32_t>(2) != 0;
-    const uint32_t kblks = rt / kb, halves = q_n / qh, chunks = tn * halves * kblks, owners = n - first_owner, chunk = qh * kb, tiles = w * rt, sub = sh * sw;
+    const uint32_t kblks = rt / kb, halves = q_n / qh, chunks = tn * halves * kblks, chunk = qh * kb, tiles = w * rt, sub = sh * sw;
     constexpr uint32_t cb_g = 0, cb_x = 1, cb_t = 2, cb_b = 4, cb_k = 5, cb_own = 6, cb_u = 7, cb_ut = 8, cb_dx = 16, cb_db = 17, cb_mid = 24, cb_recv = 25, cb_part = 26;
     compute_kernel_hw_startup<SrcOrder::Reverse>(cb_k, cb_g, cb_own);
     cb_wait_front(cb_k, p_n * q_n);
@@ -51,7 +51,7 @@ void kernel_main() {
         }
         cb_push_back(cb_own, chunk);
     };
-    uint32_t mine = me >= first_owner ? me - first_owner : chunks;
+    uint32_t mine = me >= first_owner && (me - first_owner) % step == 0 ? (me - first_owner) / step : chunks;
     if (mine < chunks) {
         make(mine);
     }

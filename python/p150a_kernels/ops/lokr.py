@@ -12,7 +12,11 @@ from ..runtime.launch import plain
 from . import gemm
 
 
-def mm_mix(x, w_sr, w1=None, *, q, out_shape, flip=False, out_dtype=torch.bfloat16, save_z=False, fidelity="HiFi2", kb=0, plan=None, grid=None, one_d=-1, addend=None):
+def _level(fidelity):
+    return core.FIDELITY[core.fidelity(fidelity, "lokr")]
+
+
+def mm_mix(x, w_sr, w1=None, *, q, out_shape, flip=False, out_dtype=torch.bfloat16, save_z=False, fidelity=None, kb=0, plan=None, grid=None, one_d=-1, addend=None):
     """Computes stack(x) @ w_sr (the intermediate Z stays in L1), multiplies by kron(w1, I32) from the left if w1 is given (w1^T with flip) and returns the flat layout out_shape.
     addend: a bf16 tensor of the output shape. The result is rounded to bf16 and addend + result is returned (bit-identical to the stock add). Nothing is modified in place.
     Flat or stacked, x has the same tiles. save_z also returns Z before the mix, [T/32, Q*32, R] fp32 (for the backward, packed from the same registers)."""
@@ -30,7 +34,7 @@ def mm_mix(x, w_sr, w1=None, *, q, out_shape, flip=False, out_dtype=torch.bfloat
     x = plain(x)
     w, nk = gemm._weight(w_sr, s)
     seg = gemm._seg(s // 32, [s // 32], core.tile_bytes(x), core.tile_bytes(w), kb=kb)
-    spec = gemm._spec(rows, [seg], [r // 32], out_dtype, fidelity=fidelity, w_nk=nk, plan=plan, grid=grid, one_d=one_d) + ([p, q, int(save_z), int(flip)] if p else [])
+    spec = gemm._spec(rows, [seg], [r // 32], out_dtype, fidelity=core.fidelity(fidelity, "lokr"), w_nk=nk, plan=plan, grid=grid, one_d=one_d) + ([p, q, int(save_z), int(flip)] if p else [])
     if addend is not None:
         spec += ([] if p else [0] * 4) + [1]
     shapes = [tuple(out_shape)] + ([(rows // q, q * 32, r)] if save_z else [])
@@ -43,7 +47,7 @@ def _run(op, tensors, spec, shapes, dtypes):
     return core.launch(op, tensors, spec, sizes, [core.SCALAR[d] for d in dtypes])
 
 
-def mix(x, w1, *, flip=False, out_shape=None, out_dtype=torch.float32, fidelity="HiFi2"):
+def mix(x, w1, *, flip=False, out_shape=None, out_dtype=torch.float32, fidelity=None):
     """kron(w1, I32) @ stack(x) (w1 transposed with flip). Given a flat x [.., T, Q*S] or a stacked [G, Q*32, S] without out_shape, returns
     the stacked [T/32, P*32, S]. No separate stacking or format conversion."""
     p, q = reversed(w1.shape) if flip else w1.shape
@@ -57,27 +61,27 @@ def mix(x, w1, *, flip=False, out_shape=None, out_dtype=torch.float32, fidelity=
     if not stacked and (x.shape[-1] % q or s % 32):
         raise Unsupported("S must be a multiple of 32")
     groups = kt_all // (q * (s // 32))
-    return _run("mix", [plain(x), plain(w1)], [core.FIDELITY[fidelity], groups, p, q, s // 32, int(flip)], [tuple(out_shape or (groups, p * 32, s))], [out_dtype])[0]
+    return _run("mix", [plain(x), plain(w1)], [_level(fidelity), groups, p, q, s // 32, int(flip), core.tile_bytes(x), core.BYTES[out_dtype]], [tuple(out_shape or (groups, p * 32, s))], [out_dtype])[0]
 
 
-def token_gram(a, b, *, m, n, fidelity="HiFi2", kb=0, layout=-1, out_dtype=torch.float32):
+def token_gram(a, b, *, m, n, fidelity=None, kb=0, layout=-1, out_dtype=torch.float32):
     """sum_tokens a^T b -> [m, n]. The last axis of a and b is read in chunks of m and n (flat or stacked storage has the same tiles)."""
     if a.numel() * n != b.numel() * m or m % 32 or n % 32 or a.shape[-2] % 32 or b.shape[-2] % 32:
         raise ValueError(f"token counts differ or are not a multiple of 32: {tuple(a.shape)} {tuple(b.shape)} {m} {n}")
-    spec = [core.FIDELITY[fidelity], 0, m // 32, n // 32, a.numel() // 32 // m, 1, kb, layout, core.tile_bytes(a), core.tile_bytes(b)]
+    spec = [_level(fidelity), 0, m // 32, n // 32, a.numel() // 32 // m, 1, kb, layout, core.tile_bytes(a), core.tile_bytes(b)]
     return _run("contract", [plain(a), plain(b)], spec, [(m, n)], [out_dtype])[0]
 
 
-def slice_gram(g, z, *, p, q, r, fidelity="HiFi2", kb=0, layout=-1):
+def slice_gram(g, z, *, p, q, r, fidelity=None, kb=0, layout=-1):
     """sum_groups stack(g) @ stack(z)^T -> [p*32, q*32] (what the w1 gradient is made from). g [.., T, p*r], z [G, q*32, r] or flat [.., T, q*r]."""
     if g.numel() * q != z.numel() * p or r % 32:
         raise ValueError("the sizes of g and z do not match")
     rt = r // 32
-    spec = [core.FIDELITY[fidelity], 1, p, q, g.numel() // 1024 // p, rt, kb, layout, core.tile_bytes(g), core.tile_bytes(z)]
+    spec = [_level(fidelity), 1, p, q, g.numel() // 1024 // p, rt, kb, layout, core.tile_bytes(g), core.tile_bytes(z)]
     return _run("contract", [plain(g), plain(z)], spec, [(p * 32, q * 32)], [torch.float32])[0]
 
 
-def fused_backward(g, x, w1, w2t, *, fidelity="HiFi2", group_rows=0, half=0, suppliers=-1, dx_dtype=None):
+def fused_backward(g, x, w1, w2t, *, fidelity=None, group_rows=0, half=0, suppliers=-1, dx_dtype=None):
     """lokr_fused. Computes (dX = U w2, dW2) in one program without writing U = kron(w1, I32)^T stack(g) to DRAM. dW2 keeps the operand order of the stock version:
     U^T X if w2 is stored as [R, S], X^T U if it is stored transposed. The returned shape is always [S, R].
     suppliers: -1/0 all cores of a group take turns building U, 1 only cores without an S column build it (on 12x10: 110 compute + 10 supply).
@@ -88,7 +92,7 @@ def fused_backward(g, x, w1, w2t, *, fidelity="HiFi2", group_rows=0, half=0, sup
         raise Unsupported("shapes do not match")
     g, x, w1 = plain(g), plain(x), plain(w1)
     w, stored_rs = gemm._weight(w2t, s)  # stored_rs: originally stored as [R, S]
-    spec = [core.FIDELITY[fidelity], t, p, q, r // 32, s // 32, int(not stored_rs), core.tile_bytes(g), core.tile_bytes(x), group_rows, half, suppliers]
+    spec = [_level(fidelity), t, p, q, r // 32, s // 32, int(not stored_rs), core.tile_bytes(g), core.tile_bytes(x), group_rows, half, suppliers]
     dx, dw = _run("lokr_fused", [g, x, w1, w], spec, [tuple(x.shape), (r, s) if stored_rs else (s, r)], [dx_dtype or x.dtype, torch.float32])
     return dx, dw.t() if stored_rs else dw
 
@@ -104,7 +108,7 @@ def gemm_add(g, weight, acc, kb=16):
     Once per shape it is compared with the stock version; if more than 1 in 100,000 elements differ, or any differs by more than two bf16 steps (relative to the size before adding), the stock order is used. tests/card/card_reuse.py checks the error against fp64."""
     plain = lambda g, acc: g @ weight + acc
     ours = lambda g, acc: mm_mix(g, weight, None, q=1, out_shape=tuple(acc.shape), kb=kb, addend=acc)
-    if _close(("gemm_add", *core.grid_key(), g.numel() // g.shape[-1], *weight.shape, core.tile_bytes(weight), kb), g, acc, weight, plain, ours):
+    if _close(auto.key_of("gemm_add", (g.numel() // g.shape[-1], *weight.shape, core.tile_bytes(weight), kb)), g, acc, weight, plain, ours):
         return ours(g, acc)
     return plain(g, acc)
 

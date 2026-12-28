@@ -9,16 +9,20 @@ namespace p150a {
         using Args = std::vector<uint32_t>;
         using Defs = std::vector<std::pair<std::string, std::string>>;
 
-        // ---- mix. Configuration: fidelity group-count P Q Kt w1-transpose.  Tensors: X, w1 (one fp32 tile), output
+        // ---- mix. Configuration: fidelity group-count P Q Kt w1-transpose X-bytes output-bytes.  Tensors: X, w1 (one fp32 tile), output
         struct Mix {
-            uint32_t fidelity, groups, p, q, kt, flip, sw, units, cores, each;
+            uint32_t fidelity, groups, p, q, kt, flip, xb, ob, sw, units, cores;
         };
-        Mix plan_mix(const Spec& spec, uint32_t gx, uint32_t gy) {
+        Mix plan_mix(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
             Reader r{spec};
             Mix m{};
-            m.fidelity = r.u(), m.groups = r.u(), m.p = r.u(), m.q = r.u(), m.kt = r.u(), m.flip = r.u();
+            m.fidelity = r.u(), m.groups = r.u(), m.p = r.u(), m.q = r.u(), m.kt = r.u(), m.flip = r.u(), m.xb = r.u(), m.ob = r.u();
             if (!m.groups || !m.kt || !m.p || !m.q || m.p > 16 || m.q > 16) fail("shapes do not match for the mix");
-            for (m.sw = 4; m.kt % m.sw; --m.sw) {}
+            const auto fits = [&] {
+                return uint64_t(tt::tile_size(kron_format(m.fidelity))) * m.p * m.q + 4096 + 2ull * m.sw * (m.q * m.xb + m.p * m.ob) <= budget;
+            };
+            for (m.sw = 4; m.sw && (m.kt % m.sw || !fits()); --m.sw) {}
+            if (!m.sw) fail("no plan fits in L1");
             m.units = m.groups * (m.kt / m.sw);
             m.cores = std::min(m.units, gx * gy);
             return m;
@@ -28,12 +32,13 @@ namespace p150a {
             o << "mix device " << gx << "x" << gy << " cores " << m.cores << " units " << m.units << " " << m.p << "x" << m.q << " sw " << m.sw;
             return o.str();
         }
-        std::string explain_mix(const Spec& s, uint32_t gx, uint32_t gy, uint32_t) { return text(plan_mix(s, gx, gy), gx, gy); }
+        std::string explain_mix(const Spec& s, uint32_t gx, uint32_t gy, uint32_t budget) { return text(plan_mix(s, gx, gy, budget), gx, gy); }
 
         ProgramDescriptor build_mix(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Mix m = plan_mix(spec, topo.gx, topo.gy);
+            const Mix m = plan_mix(spec, topo.gx, topo.gy, topo.cb_budget());
             plan_text = text(m, topo.gx, topo.gy);
+            if (tt::tile_size(format_of(t.at(0))) != m.xb || tt::tile_size(format_of(t.at(2))) != m.ob) fail("input or output format differs from the configuration");
             if (t.at(1).dtype() != DataType::FLOAT32) fail("w1 must be fp32");
             ProgramDescriptor desc;
             std::vector<CoreRange> cores;

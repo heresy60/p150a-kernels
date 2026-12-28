@@ -15,6 +15,8 @@ torch.set_num_threads(2)
 bad, bf, f32 = [], torch.bfloat16, torch.float32
 gen = torch.Generator().manual_seed(5)
 launch.grid_key = lambda: ("test",)
+now = ["HiFi2"]
+al.registry.backend = lambda: type("B", (), {"addcast": type("A", (), {"add": staticmethod(lambda y, d: y + d.to(y.dtype))}), "fidelity": staticmethod(lambda: now[0])})
 
 
 def check(name, good, note=""):
@@ -76,6 +78,16 @@ for order in (((2, 48), (1, 96)), ((1, 96), (2, 48))):  # the same number of tok
         al._up_bwd(g, h, b, True)
         seen[lead] = list(calls)
     check(f"batch shapes {order} do not share an entry", seen[1, 96] == ["one"] and seen[2, 48] == [], seen)
+auto.CHOICE.clear()
+seen = []
+for level in ("HiFi2", "HiFi4", "HiFi2"):  # what is found in one fidelity says nothing about another
+    now[0], fits["one"] = level, 64 if level == "HiFi2" else 32
+    for _ in range(2):
+        calls.clear()
+        al._up_bwd(*case(64), True)
+        seen.append(list(calls))
+fits["one"] = 64
+check("each fidelity has its own entry", seen == [["one"], ["one"], ["one", "two"], ["two"], ["one"], ["one"]] and len(auto.CHOICE) == 2, seen)
 data = case(128)
 al._up_bwd(*data, True)
 fits["two"] = 64
@@ -85,7 +97,6 @@ calls.clear()
 check("five=False uses the stock operations only", near(al._up_bwd(*data, False), *data) and not calls)
 
 leaf = [v.requires_grad_() for v in case(256)]
-al.registry.backend = lambda: type("B", (), {"addcast": type("A", (), {"add": staticmethod(lambda y, d: y + d.to(y.dtype))})})
 up = torch.randn(1, 64, 96, generator=gen).to(bf)
 al.UpAdd.apply(*leaf).backward(up)
 check("UpAdd: a rank that no program takes still gets its gradients", near((leaf[1].grad, leaf[2].grad), up, leaf[1].detach(), leaf[2].detach()))
@@ -101,11 +112,17 @@ al.lora_up_bwd, al.lora_up_bwd_separate = real
 
 g, h, b = case(64)
 seen = []
-ol.gemm.tile_map_gemm = lambda x, w, **k: seen.append(("dH", x is g, tuple(w.shape))) or x.to(f32) @ w
+ol.gemm.tile_map_gemm = lambda x, w, **k: seen.append(("dH", k["fidelity"])) or x.to(f32) @ w
 ok.token_gram = lambda a, b, *, m, n, fidelity: seen.append(("dB", fidelity)) or a[0].to(f32).t() @ b[0].to(f32)
 for name, stored in (("[N, r]", b.t()), ("[r, N]", b.t().contiguous())):
     dh, db = ol.lora_up_bwd_separate(g, h, stored)
     check(f"two programs: B stored as {name}", near((dh, db.t()), g, h, b))
+check("two programs: dH in the current setting, dB always in HiFi4", seen == [("dH", "HiFi2"), ("dB", "HiFi4")] * 2, seen)
+for level in ("LoFi", "HiFi3"):
+    now[0] = level
+    seen.clear()
+    check(f"two programs: {level} is refused before anything runs", raised(lambda: ol.lora_up_bwd_separate(g, h, b.t())) is Unsupported and not seen)
+now[0] = "HiFi2"
 for name, data in (("rank 40", case(40)), ("40 tokens", case(32, t=40)), ("N 80", case(32, n=80))):
     seen.clear()
     check(f"two programs: {name} is refused before anything runs", raised(lambda: ol.lora_up_bwd_separate(data[0], data[1], data[2].t())) is Unsupported and not seen)

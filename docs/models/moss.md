@@ -2,23 +2,24 @@
 
 English | [한국어](moss.ko.md)
 
-As of 2026-12-26, version 0.3.0. MOSS-Image-Base, one p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA or LoKr with a full-size W2, on 246 layers in 41 blocks, base weights in bf16, 42 transformer blocks. Stock operations = the same model code with the stock operations and every block checkpointed.
+As of 2026-12-28, version 0.4.0. MOSS-Image-Base, one p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA or LoKr with a full-size W2, on 246 layers in 41 blocks, base weights in bf16, 42 transformer blocks. Stock operations = the same model code with the stock operations and every block checkpointed.
 
 ## Training step
 
-| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | 500-step training |
+| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | Real training |
 |---|---|---|---|---:|---:|---:|---:|
-| MOSS-Image | LoRA | rank 32 | 1024x1024 | 6.247 s | 1.631 s | 3.83x | 1.656 s |
-| MOSS-Image | LoRA | rank 32 | 512x512 | 1.630 s | 0.368 s | 4.43x | 0.392 s \* |
-| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 2.026 s | 4.46x | 2.057 s |
-| MOSS-Image | LoKr | factor 8 | 512x512 | 2.929 s | 0.471 s | 6.22x | 0.489 s \* |
-| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.942 s | 5.94x | 1.973 s |
-| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.454 s | 8.70x | 0.472 s \* |
+| MOSS-Image | LoRA | rank 32 | 1024x1024 | 6.247 s | 1.537 s | 4.07x | 1.572 s (500 steps) |
+| MOSS-Image | LoRA | rank 32 | 512x512 | 1.630 s | 0.361 s | 4.52x | 0.386 s (2,500 steps) |
+| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 1.942 s | 4.65x | - |
+| MOSS-Image | LoKr | factor 8 | 512x512 | 2.930 s | 0.463 s | 6.32x | - |
+| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.854 s | 6.22x | - |
+| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.446 s | 8.85x | - |
 
-- **Stock operations** and **With the kernels**: one image, measured in turns within one run. Medians of 10 and 30 steps. Forward, backward, optimizer and reading the loss are included.
-- **500-step training**: median without the first 10 steps, 20 images, gradients checked for `inf` in every step. \* 2,500 steps on the same day.
+- **Stock operations** and **With the kernels**: one image, measured in turns within one run. Medians of 10 and 30 steps. Forward, backward, optimizer and reading the loss are included. Measured before the multicasts were fixed. With the fix, LoRA rank 32 and LoKr factor 8 at 1024x1024 changed by less than 1%.
+- **Real training**: 20 images, gradients checked for `inf` in every step. "-" means not trained with this version. LoKr was trained with version 0.3.0.
+- With the kernels, `attention_backward` runs on rings (`P150A_ATTENTION=ring`). At 1024x1024, 40 other blocks also use `attention_ring.ordinary`. At 512x512 they do not, because it is 1 to 2 ms per step slower there.
 - `KTT_NORM_DYNAMIC=0` in all columns. LoKr with the stock operations = the fastest way we found with them, including the Python tile kernel `retile`.
-- With the kernels the card lowers its clock: [clock and power](../results.md#clock-and-power). LoRA at 1024x1024 takes 1.505 s in the first step at 1,350 MHz and 1.63 to 1.64 s once the chip is close to 80 °C and runs at about 1,200 MHz.
+- With the kernels the card lowers its clock: [clock and power](../results.md#clock-and-power). With version 0.3.0, LoRA at 1024x1024 took 1.505 s in the first step at 1,350 MHz and 1.63 to 1.64 s once the chip was close to 80 °C and ran at about 1,200 MHz.
 
 ## Where the time went
 
@@ -45,9 +46,31 @@ Added after that, for the same case. Each row was measured in turns against the 
 | Blocks that protect the precision of their attention are not recomputed | 1.749 s | 1.676 s | 0.073 s |
 | q, k and v kept instead of recomputed (20 blocks) | | | 0.032 s |
 | `situ` and `situ_bwd` with fewer instructions | 1.601 s | 1.573 s | 0.028 s |
+| Attention backward on rings | 1.65 s | 1.57 s | 0.084 s |
 
 - The kernels need a token count that is a multiple of 32. Captions of this model have any length, so empty tokens are appended and separated by the list of sequence lengths: real tokens never see them.
-- Some blocks protect the precision of their attention with fp32 formulas. Their backward now uses `attention_backward`. Its error against fp64 is smaller than that of the formulas built from stock operations on all 20 training images we checked at 512x512 ([numbers](../results.md#accuracy-of-attention_backward)). We have not checked it at 1024x1024.
+- Some blocks protect the precision of their attention with fp32 formulas. Their backward now uses `attention_backward`. Its error against fp64 is smaller than that of the formulas built from stock operations on all 20 training images we checked at 512x512 ([numbers](../results.md#accuracy-of-attention_backward)). At 1024x1024 its median and worst errors over 26 images are smaller too, and smaller again on rings ([numbers](../results.md#attention-backward-on-rings)).
+
+## Other LoRA ranks
+
+Median step on one image, one run each, 2026-12-27, without the attention rings. With 0.3.2 the LoRA layers of ranks other than 32 ran the stock operations. Rank 32 used the same kernels in both columns, so its difference shows the noise.
+
+| Model | Method | Rank | Resolution | 0.3.2 | 0.4.0 | Change | Peak memory, 0.3.2 | Peak memory, 0.4.0 |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| MOSS-Image | LoRA | rank 8 | 512x512 | 0.564 s | 0.436 s | -22.8% | 15.8 GiB | 16.1 GiB |
+| MOSS-Image | LoRA | rank 16 | 512x512 | 0.562 s | 0.439 s | -21.9% | 15.8 GiB | 16.1 GiB |
+| MOSS-Image | LoRA | rank 32 | 512x512 | 0.421 s | 0.412 s | -2.0% | 15.8 GiB | 15.8 GiB |
+| MOSS-Image | LoRA | rank 64 | 512x512 | 0.526 s | 0.442 s | -16.0% | 16.7 GiB | 16.7 GiB |
+| MOSS-Image | LoRA | rank 96 | 512x512 | 0.545 s | 0.458 s | -16.1% | 17.6 GiB | 17.6 GiB |
+| MOSS-Image | LoRA | rank 128 | 512x512 | 0.568 s | 0.470 s | -17.2% | 18.5 GiB | 18.5 GiB |
+| MOSS-Image | LoRA | rank 8 | 1024x1024 | 2.455 s | 1.653 s | -32.7% | 25.3 GiB | 25.3 GiB |
+| MOSS-Image | LoRA | rank 16 | 1024x1024 | 2.442 s | 1.654 s | -32.3% | 25.3 GiB | 25.3 GiB |
+| MOSS-Image | LoRA | rank 32 | 1024x1024 | 1.628 s | 1.619 s | -0.5% | 25.3 GiB | 25.3 GiB |
+| MOSS-Image | LoRA | rank 64 | 1024x1024 | 2.364 s | 1.742 s | -26.3% | 26.2 GiB | 26.2 GiB |
+| MOSS-Image | LoRA | rank 96 | 1024x1024 | 2.431 s | 1.762 s | -27.5% | 27.0 GiB | 27.0 GiB |
+| MOSS-Image | LoRA | rank 128 | 1024x1024 | 2.432 s | 1.930 s | -20.7% | 27.8 GiB | 27.8 GiB |
+
+We have not trained to the end with a rank other than 32.
 
 ## Card memory
 
@@ -57,12 +80,12 @@ Peak during a step, one image with 64 text tokens. The card has 31.58 GiB.
 |---|---|---|---|---:|---:|---:|
 | MOSS-Image | LoRA | rank 32 | 1024x1024 | 18.96 GiB | 25.10 GiB | 6.48 GiB |
 | MOSS-Image | LoRA | rank 32 | 512x512 | 11.51 GiB | 15.80 GiB | 15.78 GiB |
-| MOSS-Image | LoKr | factor 8 | 1024x1024 | 19.21 GiB | 25.04 GiB | 6.54 GiB |
+| MOSS-Image | LoKr | factor 8 | 1024x1024 | 19.21 GiB | 24.84 GiB | 6.74 GiB |
 | MOSS-Image | LoKr | factor 8 | 512x512 | 11.70 GiB | 18.80 GiB | 12.78 GiB |
-| MOSS-Image | LoKr | factor 16 | 1024x1024 | 18.81 GiB | 24.62 GiB | 6.96 GiB |
+| MOSS-Image | LoKr | factor 16 | 1024x1024 | 18.81 GiB | 24.45 GiB | 7.13 GiB |
 | MOSS-Image | LoKr | factor 16 | 512x512 | 11.32 GiB | 18.24 GiB | 13.34 GiB |
 
-The longest caption of our training images has 70 tokens and needs about 0.2 GiB more at 1024x1024 (calculated). `attention_backward` runs two heads at a time (`chunk=2`), which takes 1.5 GiB less at 1024x1024 than eight at a time, with the same bits and the same step time.
+The longest caption of our training images has 70 tokens. With it LoRA peaked at 25.43 GiB at 1024x1024 and at 16.05 GiB at 512x512 in the real trainings. In another run over 26 images the peak at 1024x1024 was 25.64 GiB. Without rings, `attention_backward` runs two heads at a time (`chunk=2`), which takes 1.5 GiB less at 1024x1024 than eight at a time, with the same bits and the same step time.
 
 ## Accuracy
 

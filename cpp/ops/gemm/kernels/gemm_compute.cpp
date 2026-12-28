@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from Kohaku-TT 0.1.0 (https://github.com/KohakuBlueleaf/Kohaku-TT), aten/matmul/ktt_gemm/compute.cpp, Apache License 2.0, and modified. The original file has no copyright
+// line. The changes are this project's, see LICENSE and NOTICE.
+
 // Compute kernel of the GEMM engine. The packer adds the K block products into fp32 partials in CB 24, and the last K block takes them out and packs: same accumulation
 // order as Kohaku-TT ktt_gemm/compute.cpp (Apache-2.0), so the same kb gives the same values.
 // mix: keeps the product Z in L1 (CB 29), multiplies it from the left by the kron(A, I32) tiles (CB 28, P x Q tiles) and writes the output directly (the small LoKr factor). sh = 1, so Z is row major.

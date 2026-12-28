@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Adapted from Kohaku-TT 0.1.0 (https://github.com/KohakuBlueleaf/Kohaku-TT), aten/matmul/ktt_gemm/w_reader.cpp, Apache License 2.0, and modified. The original file has no copyright
+// line. The changes are this project's, see LICENSE and NOTICE.
+
 // W supply of the GEMM engine (RISCV_1, NoC 0). The top core of each column reads and multicasts down the column. Order of Kohaku-TT ktt_gemm/w_reader.cpp (Apache-2.0).
 // Picks the weight tensor by the split an output column belongs to; a new segment also switches the set of weights.
 #include <stdint.h>
@@ -53,7 +58,8 @@ void kernel_main() {
         if (receivers > 0) {
             noc_semaphore_wait(word(ready), receivers);
             noc_semaphore_set(word(ready), 0);
-            noc_async_write_multicast(base, get_noc_multicast_addr(sx, sy, ex, ey, base), bytes, receivers);
+            noc_async_write_barrier();  // the multicast before must have arrived everywhere (hardware bug, see lokr_fused.cpp)
+            noc_async_write_multicast(base, get_noc_multicast_addr(sx, sy, ex, ey, base), bytes, receivers, true);  // linked: data and signal reserve the path once
             noc_async_writes_flushed();
             noc_semaphore_set_multicast(valid, get_noc_multicast_addr(sx, sy, ex, ey, valid), receivers);
         }
