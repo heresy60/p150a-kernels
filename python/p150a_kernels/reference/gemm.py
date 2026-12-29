@@ -14,10 +14,12 @@ def tile_map(xs, w, mapping, out_dtype):
 
 
 def sum_of(pairs, rounds, dtype):
-    y = (pairs[0][0] @ pairs[0][1]).to(rounds[0])
-    for (x, w), r in zip(pairs[1:], rounds[1:]):
-        y = y + (x @ w).to(r).to(y.dtype)
-    return y.to(dtype)
+    """Every product is rounded to its format and added in the widest of them. So a sum with an fp32 part is rounded once, at the end, as in the kernel."""
+    wide = rounds[0]
+    for r in rounds:
+        wide = torch.promote_types(wide, r)
+    parts = [(x @ w).to(r).to(wide) for (x, w), r in zip(pairs, rounds)]
+    return sum(parts[1:], parts[0]).to(dtype)
 
 
 def multi(x, ws, out_dtype):

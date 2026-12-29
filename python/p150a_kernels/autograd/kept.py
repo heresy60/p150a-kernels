@@ -5,7 +5,7 @@ saves the same tensors in the same order. The backward calls the same operations
 import torch
 
 from .lokr import LoKrLinear, LoKrTile, _args, _select, adds
-from .lora import SumUp, SumUpDown
+from .lora import SumUp, SumUpDown, frozen
 
 
 class BaseLinear(torch.autograd.Function):
@@ -13,6 +13,7 @@ class BaseLinear(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, x, weight):
+        frozen(ctx, 1)
         ctx.save_for_backward(x, weight)
         return torch.nn.functional.linear(x, weight)
 

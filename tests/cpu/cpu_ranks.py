@@ -86,7 +86,7 @@ def layout(rank, stock, b, only=None):
         return blocks(h, bt, kb)
 
     al.tile_map_gemm = product
-    al.sum_gemm = lambda pairs, *, out_dtype, rounds, kbs: ((pairs[0][0] @ pairs[0][1]) * (1 if kbs[0] == 4 else 1.01) + blocks(*pairs[1], kbs[1]).to(bf)).to(bf)
+    al.sum_gemm = lambda pairs, *, out_dtype, rounds, kbs: ((pairs[0][0] @ pairs[0][1]) * (1 if kbs[0] == 4 else 1.01) + blocks(*pairs[1], kbs[1]).to(rounds[1])).to(out_dtype)
     real = F.linear
     F.linear = lambda x, w: blocks(x, w.t(), stock) if x.dtype == f32 else real(x, w)
     x, w, h = torch.randn(1, 64, 96, generator=gen).to(bf), torch.randn(96, 96, generator=gen).to(bf), torch.randn(1, 64, rank, generator=gen)

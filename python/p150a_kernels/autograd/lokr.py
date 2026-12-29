@@ -7,7 +7,7 @@ from ..ops.lokr import fused_backward, gemm_add, mix, mm_mix, permute, slice_gra
 from ..reference.lokr import stacked
 from ..runtime import launch as core
 from . import lokr_sizes, retile
-from .lora import scaled
+from .lora import frozen, scaled
 
 
 class LoKrTile(torch.autograd.Function):
@@ -103,8 +103,7 @@ class LoKrLinear(LoKrTile):
 
     @staticmethod
     def forward(ctx, x, w1, w2t, first, up_p, up_q, mask, mcast, weight, drop_z=False):
-        if ctx.needs_input_grad[8]:
-            raise Unsupported("the base weight must be frozen")
+        frozen(ctx, 8)
         lokr_sizes.plan(w1, w2t, x)  # a refused size must raise before the base product is computed
         ctx.weight = weight
         return LoKrTile.forward(ctx, x, w1, w2t, first, up_p, up_q, mask, mcast, torch.nn.functional.linear(x, weight), drop_z)

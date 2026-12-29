@@ -6,7 +6,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../
 import torch
 
 from p150a_kernels.autograd import lokr as ak
+from p150a_kernels.autograd import lora as al
 from p150a_kernels.autograd.cut import DropHead
+from p150a_kernels.autograd.kept import BaseLinear
 from p150a_kernels.config import Unsupported
 from p150a_kernels.ops import lokr as ok
 from p150a_kernels.ops import lora as ol
@@ -97,5 +99,12 @@ try:
     check("refuses a base weight that is not frozen", refuses(lambda: ak.LoKrLinear.apply(v, w1, w2, False, None, None, None, False, heavy)))
 finally:
     ak.mm_mix = saved
+heavy, a, b = rnd(96, 128).requires_grad_(), rnd(32, 128, dt=f32), rnd(96, 32, dt=f32)
+for name, f in (("SumUp", lambda: al.SumUp.apply(x, rnd(*x.shape[:-1], 32, dt=f32), b, heavy, 1, False)), ("SumUpDown", lambda: al.SumUpDown.apply(x, a, b, heavy, 1, False)), ("BaseLinear", lambda: BaseLinear.apply(x, heavy))):
+    try:
+        f()
+        check(f"{name} refuses a base weight that is not frozen", False)
+    except launch.Unsupported as e:
+        check(f"{name} refuses a base weight that is not frozen", "frozen" in str(e), e)
 print("failed", len(bad), bad)
 sys.exit(bool(bad))

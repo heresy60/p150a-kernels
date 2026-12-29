@@ -112,8 +112,8 @@ for c in counts:
 z, e, one = torch.randn(1, 1152, 2048, generator=gen).to(bf).to(dev), torch.randn(1, 1088, 2048, generator=gen).to(dev), torch.randn(1, 1, 2048, generator=gen).to(bf).to(dev)
 for name, y, d in (("front part", z[:, :1088], e), ("back part", z[:, 64:], e), ("back part of d", z[:, :1024], e[:, 64:]), ("transposed", z[:, :1088].transpose(1, 2), e.transpose(1, 2)), ("expanded", one.expand(1, 1088, 2048), e), ("two dimensions", z[0, :1088], e[0])):
     added(name, y, d)
-for name, y, d in (("not whole tiles", z[:, :1080], e[:, :1080]), ("bf16 d", z, z), ("empty", z[:, :0], e[:, :0])):  # not for the kernel: the stock formula
-    check("addcast " + name, A.add(y, d), y + d.to(bf))
+for name, y, d in (("not whole tiles", z[:, :1080], e[:, :1080]), ("bf16 d", z, z), ("empty", z[:, :0], e[:, :0])):  # not for the kernel: stock operations, but also rounded once
+    check("addcast " + name, A.add(y, d), (y.to(fp) + d).to(bf) if d.dtype == fp else y + d)
     if A.usable(y, d):
         bad.append("usable " + name)
 y, d, g = z[:, :1088].clone().requires_grad_(), e.clone().requires_grad_(), torch.randn(1, 1088, 2048, generator=gen).to(bf).to(dev)

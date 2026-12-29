@@ -59,6 +59,14 @@ x, w, bf = torch.randn(64, 96), torch.randn(96, 32), torch.bfloat16; k = dict(mo
 for rounds in ([bf], [bf] * 3): e = error(lambda: pk.sum_gemm([(x, w), (x, w)], rounds=rounds, **k)); assert type(e) is ValueError and "rounds" in str(e), repr(e)
 got = pk.multi_gemm(x, [w, w], out_dtype=bf, **k); assert len(got) == 2 and all(torch.equal(y, (x @ w).to(bf)) and y.dtype == bf for y in got)
 assert pk.multi_gemm(x, [w], **k)[0].dtype == x.dtype""",
+    "a sum with an fp32 part is rounded once": """
+import torch, p150a_kernels as pk
+from p150a_kernels import addcast
+torch.manual_seed(0); bf, fp = torch.bfloat16, torch.float32; eye, parts = torch.eye(96), [torch.randn(64, 96) * 2.0 ** -i for i in range(3)]
+for rounds in ([bf, fp], [fp, bf], [bf, bf, fp], [bf, fp, bf]):
+    v = [t.to(d) for t, d in zip(parts, rounds)]; want = sum(t.to(fp) for t in v).to(bf)
+    assert torch.equal(pk.sum_gemm([(t, eye.to(d)) for t, d in zip(v, rounds)], out_dtype=bf, rounds=rounds, mode="reference"), want), rounds
+y, d = parts[0].to(bf), parts[1]; assert torch.equal(addcast.add(y, d), (y.to(fp) + d).to(bf)) and torch.equal(addcast.add(y, d.to(bf)), y + d.to(bf))""",
     "outputs of another number, format or shape are not the same": FAKE + """
 from p150a_kernels import auto
 from p150a_kernels.reference import check

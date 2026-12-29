@@ -3,6 +3,7 @@ import os, re, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
 import torch
 from p150a_kernels import core, ops
+from p150a_kernels.ops import attention_ring
 o, n, bad = core.ops(), 0, []
 def ok(name, c):
     global n; n += 1
@@ -40,6 +41,12 @@ for name, op, spec in (("rotate: 4 * groups needs more than 32 bits", "rotate", 
                        ("norm_rotate: eps is inf", "norm_rotate", [0, 4, 2, 0, 0x7F800000]), ("norm_rotate: unknown weight format", "norm_rotate", [0, 4, 2, 2, 0x358637BD]), ("norm_rotate: too many table rows for L1", "norm_rotate", [0, 12100, 1, 0, 0x358637BD])):
     try: o.explain(op, spec, 11, 10, core.BUDGET); ok(name, False)
     except (RuntimeError, ValueError): ok(name, True)
+real = core.grid_key
+for g in ((12, 10), (6, 5), (12, 10)):  # a layout found on one grid may not be used on another
+    core.grid_key = lambda: g
+    cores = [c for r in attention_ring.layout_for(8, 1, 1088, 4, False, False, 1, False)[0] for c in r]
+    ok(("ring layout belongs to the grid", g, len(cores)), all(x < g[0] and y < g[1] for x, y in cores) and len(cores) > g[0] * g[1] / 2)
+core.grid_key = real
 full = lambda x, y: [(i, j) for i in range(x) for j in range(y)]
 ok("11x10", core.rectangle(full(11, 10)) == (11, 10)); ok("12x10", core.rectangle(full(12, 10)) == (12, 10))
 for name, w in (("hole", [c for c in full(12, 10) if c != (4, 7)]), ("part of the last column missing", full(12, 10)[:-1]), ("duplicate", full(2, 2) + [(0, 0)])):

@@ -80,6 +80,14 @@ for name, given, more, asked in (("nothing says what the forward ran in", lse, {
     except ValueError as e:
         check(f"ordinary ring: {name} is an error", not isinstance(e, Unsupported), e)
 os.environ.pop("P150A_ATTENTION_ORDINARY", None)
+one, two = (lambda s: ring.ordinary(*(f(4, 64, 32).bfloat16() for _ in range(5)), kept("HiFi2"), s)), (lambda s: ring.precise(*(f(4, 64, 32),) * 4, s))
+for name, way, scale, why in (("one lap", one, 0.0, "scale"), ("one lap", one, 1e-60, "scale"), ("one lap", one, float("nan"), "scale"), ("one lap", one, float("-inf"), "scale"), ("one lap", one, 1e60, "scale"), ("one lap", one, 0.1, "64 tokens"),
+                              ("two laps", two, 1e60, "scale"), ("two laps", two, 0.0, "64 tokens")):  # 64 tokens: got past the scale
+    try:
+        way(scale)
+        check(f"{name}, scale {scale}", False)
+    except Exception as e:  # noqa: BLE001
+        check(f"{name}, scale {scale}", isinstance(e, Unsupported) and why in str(e), repr(e))
 for level in ("LoFi", "HiFi4"):
     try:
         ring.ordinary(*(f(4, 64, 32).bfloat16() for _ in range(5)), kept(level))

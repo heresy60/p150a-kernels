@@ -4,7 +4,7 @@
 // line. The changes are this project's, see LICENSE and NOTICE.
 
 // Host side of the GEMM engine shared by tile_map_gemm, sum_gemm, multi_gemm and LoKr: configuration checks, plan (grid, blocks, L1), multicast layout, arguments.
-// The planning rules follow Kohaku-TT ktt_gemm/program.cpp (Apache-2.0). Without an explicit kb the same shape gets the same kb, so the values match too.
+// The planning rules follow Kohaku-TT ktt_gemm/program.cpp (Apache-2.0). Without an explicit kb a bf16 product gets the kb of the stock operation, so the values match too. For fp32 X the stock operation is that of TT-NN, with another kb.
 #include "p150a/program.hpp"
 
 #include <array>

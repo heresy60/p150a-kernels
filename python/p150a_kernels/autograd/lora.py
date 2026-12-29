@@ -18,6 +18,12 @@ def scaled(weight, scale):
     return weight if scale == 1 else weight * scale
 
 
+def frozen(ctx, i):
+    """Refuses a base weight (argument i) that wants a gradient. The backward does not compute it, and None would go unnoticed."""
+    if ctx.needs_input_grad[i]:
+        raise Unsupported("the base weight must be frozen")
+
+
 class WholeTiles(torch.autograd.Function):
     """See whole_tiles."""
 
@@ -74,6 +80,7 @@ class SumUp(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, x, h, b, weight, kb, five):
+        frozen(ctx, 3)
         ctx.save_for_backward(h, b)
         ctx.weight, ctx.five = weight, five
         return summed(x, h, b, weight, kb)
@@ -112,6 +119,7 @@ class SumUpDown(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, x, a, b, weight, kb, five, wide=False):
+        frozen(ctx, 3)
         return summed(x, SumUpDown.save(ctx, x, a, b, weight, five, wide), b, weight, kb)
 
     @staticmethod

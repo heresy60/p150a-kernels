@@ -1,6 +1,7 @@
 """Attention backward on rings of cores (cpp/ops/attention/attention_ring.cpp). Every ring holds the keys of some heads, and packets of query rows go round it.
 
 precise() is what attention.attention_backward runs. ordinary() replaces the stock backward of an ordinary layer and only runs where it is called."""
+import ctypes
 import math
 import os
 import struct
@@ -141,17 +142,28 @@ def plans(tiles, heads, share, pairs=False, gx=11, gy=10, most=4):
     return [(C, rounds) for _, rounds, C in sorted(out)]
 
 
+def _scale(scale, d, laps):
+    """The scale as the kernel gets it, in fp32. One lap divides lse by it."""
+    scale = ctypes.c_float(d ** -0.5 if scale is None else scale).value
+    if not math.isfinite(scale) or laps == 1 and scale == 0:
+        raise Unsupported("the scale has to be finite" + (" and not 0" if laps == 1 else ""))
+    return scale
+
+
 def _spec(fidelity, heads, share, length, width, rounds, both, masked, scale, laps, full, rings, check=False, joined=False):
     bits = struct.unpack("<I", struct.pack("<f", scale))[0]
     return [fidelity, heads, share, length, width, rounds, int(both), int(masked), bits, int(check), laps, int(full), int(joined), len(rings[0]), len(rings), *(c for ring in rings for xy in ring for c in xy)]
 
 
-@lru_cache(None)
 def layout_for(heads, share, length, width, both, masked, laps=2, full=True):
     """(rings, rounds) for this size on this card: the best of plans() that fits in L1. heads: K/V heads, width in tiles. Unsupported if there is none."""
     if length <= 64:
         raise Unsupported(f"{length} tokens: a ring has at least 3 cores with a tile row of keys each, so it needs 65 tokens or more")
-    gx, gy = core.grid_key()
+    return _layout(*core.grid_key(), heads, share, length, width, both, masked, laps, full)
+
+
+@lru_cache(None)
+def _layout(gx, gy, heads, share, length, width, both, masked, laps, full):
     for C, rounds in plans(-(-length // 32), heads, share, laps == 1, gx, gy):
         rings = default(C, gx, gy)
         try:
@@ -189,9 +201,7 @@ def precise(g, q, k, v, scale=None, keys=None, rings=None, rounds=1, both=True, 
     Always HiFi4, whatever the current setting: this mode exists for its accuracy."""
     _check((g, q, k, v), torch.float32, keys)
     level, (heads, length, d), share = FIDELITY[core.fidelity(fidelity, "precise attention")], k.shape, q.shape[0] // k.shape[0]
-    scale = d ** -0.5 if scale is None else scale
-    if not math.isfinite(scale):
-        raise Unsupported("the scale has to be finite")
+    scale = _scale(scale, d, 2)
     if rings is None:
         rings, rounds = layout_for(heads, share, length, d // 32, both, keys is not None, 2, full)
     spec = _spec(level, heads, share, length, d // 32, rounds, both, keys is not None, scale, 2, full, rings, check)
@@ -202,8 +212,8 @@ def ordinary(g, q, k, v, out, lse, scale=None, keys=None, rings=None, rounds=1, 
     """(dq, dk, dv) in bf16 from bf16 inputs, one lap. out [H, L, D] bf16 and lse [H, L] fp32 come from the forward of the same q, k, v.
     It runs in the fidelity of that forward, whatever the current setting: pass rows(lse) as lse, which carries it. With a bare lse, `fidelity` has to name it, and nothing can check that it is right.
     Asking for another one (fidelity= next to rows(lse), or P150A_ATTENTION_ORDINARY) is a ValueError and not Unsupported, so that no caller quietly goes on with the stock operations.
-    tokens: the heads of a token stand side by side. Then g, q, k, v, out and the results are [N, H, D] as a view of [1, N, H * D] (N a multiple of 32, as many heads for k as for q), only the first
-    `tokens` tokens count, and lse is [H, N]. This is how models keep them between the layers, so nothing has to be copied into another order."""
+    tokens: the heads of a token stand side by side. Then g, q, k, v and out are [N, H, D] as a view of [1, N, H * D] (N a multiple of 32, as many heads for k as for q), only the first
+    `tokens` tokens count, and lse is [H, N]. The results are [1, N, H * D]. This is how models keep them between the layers, so nothing has to be copied into another order."""
     lse, forward = (lse.lse, lse.fidelity) if isinstance(lse, Rows) else (lse, fidelity)
     if forward is None:
         raise ValueError("the fidelity of the forward is unknown: pass attention_ring.rows(lse), or fidelity=")
@@ -224,7 +234,8 @@ def ordinary(g, q, k, v, out, lse, scale=None, keys=None, rings=None, rounds=1, 
         if out.shape != q.shape or out.dtype != torch.bfloat16 or lse.shape != q.shape[:2] or lse.dtype != torch.float32:
             raise Unsupported("out is [H, L, D] bf16, lse [H, L] fp32")
         (heads, length, d), share = k.shape, q.shape[0] // k.shape[0]
+    scale = _scale(scale, d, 1)
     if rings is None:
         rings, rounds = layout_for(heads, share, length, d // 32, False, keys is not None, 1, False)
-    spec = _spec(FIDELITY[forward], heads, share, length, d // 32, rounds, False, keys is not None, d ** -0.5 if scale is None else scale, 1, False, rings, joined=joined)
+    spec = _spec(FIDELITY[forward], heads, share, length, d // 32, rounds, False, keys is not None, scale, 1, False, rings, joined=joined)
     return _launch([g, q, k, v, out, lse], spec, keys, torch.bfloat16)

@@ -71,8 +71,8 @@ Times per kernel: [docs/results.md](docs/results.md)
 
 | | Function | What it does | Compared with the stock operations |
 |---|---|---|---|
-| **Matrix multiplication** | `tile_map_gemm(xs, w)` | Concatenation, head merging and tile permutation inside the matrix multiplication, without copies. Input, weight and output formats can differ | Bit-identical |
-|  | `sum_gemm([(x, w), ...])` | A sum of matrix multiplications in one program (base + LoRA) | Bit-identical |
+| **Matrix multiplication** | `tile_map_gemm(xs, w)` | Concatenation, head merging and tile permutation inside the matrix multiplication, without copies. Input, weight and output formats can differ | Bit-identical for bf16 inputs. For fp32 inputs only when the K blocks match, which `mode="auto"` checks |
+|  | `sum_gemm([(x, w), ...])` | A sum of matrix multiplications in one program (base + LoRA) | Bit-identical for two bf16 products. With an fp32 product or more than two, the sum is rounded once instead of after every step |
 |  | `multi_gemm(x, [w, ...])` | Several multiplications that share one input | Bit-identical when the K blocks match |
 | **LoRA** | `lora.lora_up_bwd(g, h, b)` | dH and dB of the LoRA up projection in one program | Differs in the last digits |
 |  | `lora.lora_up_bwd_separate(g, h, b)` | The same in two programs, for ranks and widths that do not fit in one | dH bit-identical when the K blocks match. dB always runs in HiFi4 |

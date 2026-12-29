@@ -21,7 +21,8 @@ namespace p150a {
             static std::map<std::string, Op> m;
             return m;
         }
-        std::mutex mutex;
+        // Two locks, because a backend may build the program while it registers it: define() then holds the first one, and the program takes the second.
+        std::mutex names_mutex, runs_mutex;
         std::map<std::string, std::string> names;  // configuration text -> registered name
         std::map<std::string, Run> runs;
         std::string dir;
@@ -56,7 +57,7 @@ namespace p150a {
             key << "," << v;
         }
         const std::string name = key.str();
-        std::lock_guard lock(mutex);
+        std::lock_guard lock(names_mutex);
         if (names.count(name)) {
             return name;
         }
@@ -67,7 +68,7 @@ namespace p150a {
         registrar(name, [=](const std::vector<ttnn::Tensor>& tensors) {
             std::string plan;
             auto desc = build(spec, tensors, plan);
-            std::lock_guard inner(mutex);
+            std::lock_guard inner(runs_mutex);
             auto& run = runs[name];
             ++run.calls;
             run.plan = plan;
@@ -82,7 +83,7 @@ namespace p150a {
     }
 
     std::string stats() {
-        std::lock_guard lock(mutex);
+        std::lock_guard lock(runs_mutex);
         std::ostringstream out;
         out << "[";
         bool first = true;
@@ -94,7 +95,7 @@ namespace p150a {
         return out.str();
     }
     void reset_stats() {
-        std::lock_guard lock(mutex);
+        std::lock_guard lock(runs_mutex);
         runs.clear();
     }
 
