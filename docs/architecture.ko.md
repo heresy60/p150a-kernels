@@ -6,7 +6,7 @@
 
 | 위치 | 하는 일 |
 |---|---|
-| `python/p150a_kernels/ops/` | 커널 호출과 입력 검사. `gemm`(행렬곱), `lokr`, `lora`, `elementwise`(원소별 계산), `norm`(bf16 RMSNorm, 로터리까지 묶은 RMSNorm), `attention`(정밀한 역전파), `attention_ring`(코어 고리에서 하는 어텐션 역전파) |
+| `python/p150a_kernels/ops/` | 커널 호출과 입력 검사. `gemm`(행렬곱), `lokr`, `lora`, `elementwise`(원소별 계산), `norm`(bf16 RMSNorm, 로터리까지 묶은 RMSNorm), `attention`(정밀한 역전파), `attention_ring`(코어 고리에서 하는 어텐션 역전파), `retile`(타일을 다른 모양과 형식으로), `addcast`(bf16 + fp32), `rotate`(로터리 임베딩) |
 | `python/p150a_kernels/autograd/` | 기울기 연결. 무엇을 저장하고 어떤 순서로 미분하는지. `kept`는 순전파 출력을 남겨 재계산을 건너뛰는 층, `cut`은 앞쪽 토큰을 떼는 자르기 |
 | `python/p150a_kernels/backends/` | `registry.py`가 백엔드를 고른다. `kohakutt/`에 Kohaku-TT와 닿는 파이썬과 빌드 결과가 모두 있다 |
 | `python/p150a_kernels/reference/` | 정답 식, 시험 사례, 합격 기준. torch만 쓴다 |
@@ -14,7 +14,7 @@
 | `python/p150a_kernels/precision/`, `benchmarking/` | 실행 기록의 비트 비교, 측정 순서 만들기 |
 | `python/p150a_kernels/config.py`, `configs/hardware/` | 카드 세대마다 달라지는 값과 격자별로 잰 배치 |
 | `cpp/include/p150a/`, `cpp/core/`, `cpp/primitives/` | 여러 커널이 같이 쓰는 호스트 코드와 카드 쪽 헤더 |
-| `cpp/ops/{attention,gemm,lokr,lora,elementwise}/` | 계열별 호스트 코드와 `kernels/`(카드 코드) |
+| `cpp/ops/{attention,gemm,lokr,lora,elementwise,tiles}/` | 계열별 호스트 코드와 `kernels/`(카드 코드) |
 | `cpp/bindings/kohakutt/` | Kohaku-TT나 torch와 닿는 C++ 전부: torch 연산 등록, 프로그램 등록, bfp8 입력 전달 |
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | 시험, 커널 단독 측정과 배치 찾기, 예제, 빌드와 실행 |
 
@@ -50,7 +50,7 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 - bfp8 가중치를 풀지 않고 넘기려고, 이 프로세스 안에서만 kohakutt 함수 하나의 자리를 바꾼다. 검증한 빌드가 아니면 켜지지 않는다.
 
 ## 커널을 쓰는 언어
-새 커널은 C++로만 만든다. 호스트 코드는 `cpp/ops/<계열>/`에, 카드 코드는 그 안의 `kernels/`에 둔다. Kohaku-TT의 커널 DSL은 새 커널에 쓰지 않는다. DSL 커널은 그 백엔드에서만 돌기 때문이다. 전에 DSL로 만든 커널 여섯 개는 아직 남아 있다(`python/p150a_kernels/backends/kohakutt/tiles/`의 `retile`, `addcast`, `rotate`, `softmax_bwd`, `situ`, `norm_rotate`).
+새 커널은 C++로만 만든다. 호스트 코드는 `cpp/ops/<계열>/`에, 카드 코드는 그 안의 `kernels/`에 둔다. Kohaku-TT의 커널 DSL은 쓰지 않는다. DSL 커널은 그 백엔드에서만 돌기 때문이다. 옮기기 전 `norm_rotate`의 DSL판은 `card_norm_rotate_dsl.py`의 비교에 쓰려고 `tests/card/norm_rotate_dsl.py`에 둔다.
 
 ## 다른 카드에 붙일 때
 1. `config.py`의 타일 바이트와 L1 한도를 확인한다. 격자, 코어 좌표, 남은 L1은 장치에서 읽는다.

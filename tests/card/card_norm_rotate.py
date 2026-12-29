@@ -11,9 +11,11 @@ import torch
 import torch.nn.functional as F
 
 from p150a_kernels.autograd import norm as an
-from p150a_kernels.backends.kohakutt.tiles import retile, rotate
+from p150a_kernels.autograd import retile, rotate
+from p150a_kernels.config import Unsupported
 from p150a_kernels.ops import norm as ops
 from p150a_kernels.reference import norm as ref
+from p150a_kernels.runtime import launch as core
 
 dev, bf = kohakutt.device(0), torch.bfloat16
 gen = torch.Generator().manual_seed(33)
@@ -51,6 +53,22 @@ for rows, heads in ((1088, 24), (4160, 24), (1024, 12), (1120, 48), (4160, 2), (
     c, s = tables(rows)
     for dtype in (bf, torch.float32):  # the second time also with new values and new addresses
         both(f"{rows} {heads} {dtype}", rnd(1, rows, heads * 128, k=3), rnd(1, rows, heads * 128, k=1e-3), weight(dtype), c, s)
+# One head: every core needs as many table rows as it has tile rows of x. The largest share that fits in L1 (74 at 110 cores), and one row more, which is refused
+cores = core.grid_key()[0] * core.grid_key()[1]
+for share in range(1, 200):
+    try:
+        core.ops().explain("norm_rotate", [1, share * cores, 1, 1, 0x358637BD], *core.grid_key()[:2], core.BUDGET)
+    except RuntimeError:
+        break
+x, d, w, (c, s) = rnd(1, 32 * share * cores, 128, k=3), rnd(1, 32 * share * cores, 128, k=1e-3), weight(torch.float32), tables(32 * share * cores)
+try:
+    ops.norm_rotate_bwd(d.to(dev), x.to(dev), w.to(dev), c, s)
+    check("too many table rows are refused", torch.ones(1, dtype=bf), torch.zeros(1, dtype=bf))
+except Unsupported:
+    n += 1
+fits = 32 * (share - 1) * cores
+both(f"{share - 1} table rows per core", x[:, :fits], d[:, :fits], w, c[:fits], s[:fits])
+del x, d
 c, s = tables(1024)
 every = torch.arange(65536).to(torch.int32).sub(32768).to(torch.int16).view(bf)
 # The squares stay in the range of fp32, and the results above 1e-30: below about 1e-34 the stock rotation can round the wrong way (the kernel gives the correctly rounded value there).

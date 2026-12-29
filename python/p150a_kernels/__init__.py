@@ -8,8 +8,8 @@ from .ops import Unsupported, explain, multi_gemm, reset_stats, stats, sum_gemm,
 
 __version__ = "0.4.3"
 
-SHORT = {"lokr": "autograd.lokr", "lora": "autograd.lora", "retile": "backends.kohakutt.tiles.retile", "addcast": "backends.kohakutt.tiles.addcast",
-         "rotate": "backends.kohakutt.tiles.rotate", "core": "runtime.launch", "auto": "runtime.auto", "tune": "runtime.tune", "cases": "selftest"}
+SHORT = {"lokr": "autograd.lokr", "lora": "autograd.lora", "retile": "autograd.retile", "addcast": "autograd.addcast",
+         "rotate": "autograd.rotate", "core": "runtime.launch", "auto": "runtime.auto", "tune": "runtime.tune", "cases": "selftest"}
 
 
 def __getattr__(name):

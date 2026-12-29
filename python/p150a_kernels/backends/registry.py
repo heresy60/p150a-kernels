@@ -31,9 +31,3 @@ def backend():
 def name():
     backend()
     return _active[0]
-
-
-def require(want):
-    """Called by code that exists only in the `want` backend, at the place where it runs."""
-    if name() != want:
-        raise BackendError(f"this code is only for {want}, but the chosen backend is {name()}")

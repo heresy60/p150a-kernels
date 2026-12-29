@@ -17,7 +17,7 @@ As of 2026-12-28, version 0.4.0. MOSS-Image-Base, one p150a, 110 cores, `kohakut
 
 - **Stock operations** and **With the kernels**: one image, measured in turns within one run. Medians of 10 and 30 steps. Forward, backward, optimizer and reading the loss are included. Measured before the multicasts were fixed. With the fix, LoRA rank 32 and LoKr factor 8 at 1024x1024 changed by less than 1%.
 - **Real training**: 20 images, gradients checked for `inf` in every step. "-" means not trained with this version. LoKr was trained with version 0.3.0.
-- With the kernels, `attention_backward` runs on rings (`P150A_ATTENTION=ring`). At 1024x1024, 40 other blocks also use `attention_ring.ordinary`. At 512x512 they do not, because it is 1 to 2 ms per step slower there.
+- With the kernels, `attention_backward` runs on rings. At 1024x1024, 40 other blocks also use `attention_ring.ordinary`. At 512x512 they do not, because it is 1 to 2 ms per step slower there.
 - `KTT_NORM_DYNAMIC=0` in all columns. LoKr with the stock operations = the fastest way we found with them, including the Python tile kernel `retile`.
 - With the kernels the card lowers its clock: [clock and power](../results.md#clock-and-power). With version 0.3.0, LoRA at 1024x1024 took 1.505 s in the first step at 1,350 MHz and 1.63 to 1.64 s once the chip was close to 80 °C and ran at about 1,200 MHz.
 
@@ -49,7 +49,7 @@ Added after that, for the same case. Each row was measured in turns against the 
 | Attention backward on rings | 1.65 s | 1.57 s | 0.084 s |
 
 - The kernels need a token count that is a multiple of 32. Captions of this model have any length, so empty tokens are appended and separated by the list of sequence lengths: real tokens never see them.
-- Some blocks protect the precision of their attention with fp32 formulas. Their backward now uses `attention_backward`. Its error against fp64 is smaller than that of the formulas built from stock operations on all 20 training images we checked at 512x512 ([numbers](../results.md#accuracy-of-attention_backward)). At 1024x1024 its median and worst errors over 26 images are smaller too, and smaller again on rings ([numbers](../results.md#attention-backward-on-rings)).
+- Some blocks protect the precision of their attention with fp32 formulas. Their backward now uses `attention_backward`. At 1024x1024 its median and worst errors against fp64 over 26 images are smaller than those of the formulas built from stock operations ([numbers](../results.md#accuracy-of-attention_backward)).
 
 ## Other LoRA ranks
 
@@ -85,7 +85,7 @@ Peak during a step, one image with 64 text tokens. The card has 31.58 GiB.
 | MOSS-Image | LoKr | factor 16 | 1024x1024 | 18.81 GiB | 24.45 GiB | 7.13 GiB |
 | MOSS-Image | LoKr | factor 16 | 512x512 | 11.32 GiB | 18.24 GiB | 13.34 GiB |
 
-The longest caption of our training images has 70 tokens. With it LoRA peaked at 25.43 GiB at 1024x1024 and at 16.05 GiB at 512x512 in the real trainings. In another run over 26 images the peak at 1024x1024 was 25.64 GiB. Without rings, `attention_backward` runs two heads at a time (`chunk=2`), which takes 1.5 GiB less at 1024x1024 than eight at a time, with the same bits and the same step time.
+The longest caption of our training images has 70 tokens. With it LoRA peaked at 25.43 GiB at 1024x1024 and at 16.05 GiB at 512x512 in the real trainings. In another run over 26 images the peak at 1024x1024 was 25.64 GiB.
 
 ## Accuracy
 

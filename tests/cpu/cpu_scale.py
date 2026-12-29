@@ -78,7 +78,7 @@ def stand_in(fused=True):
     al.lora_up_bwd = lambda g, h, b_rn: (g.to(f32) @ b_rn.t(), h.reshape(-1, h.shape[-1]).t() @ g.reshape(-1, g.shape[-1]).to(f32))
     al.sum_gemm = lambda pairs, *, out_dtype, rounds, kbs: sum((x @ w).to(d) for (x, w), d in zip(pairs, rounds)).to(out_dtype)
     al.tile_map_gemm = lambda x, w, *, out_dtype, kb=0: x.to(out_dtype) @ w.to(out_dtype)
-    al.registry.backend = lambda: SimpleNamespace(addcast=SimpleNamespace(add=lambda y, d: y + d.to(y.dtype)), fidelity=lambda: "HiFi2", numerics=lambda fidelity: nullcontext())
+    al.registry.backend = lambda: SimpleNamespace(fidelity=lambda: "HiFi2", numerics=lambda fidelity: nullcontext())
     launch.grid_key = lambda: ("test",)
     ak.mix, ak.mm_mix, ak.slice_gram, ak._gram, ak.fused_backward = mix, mm_mix, slice_gram, gram, fused_backward
     ak.gemm_add = lambda g, weight, acc: g @ weight + acc

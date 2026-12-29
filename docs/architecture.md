@@ -6,7 +6,7 @@ English | [한국어](architecture.ko.md)
 
 | Path | Purpose |
 |---|---|
-| `python/p150a_kernels/ops/` | Kernel calls and input checks: `gemm` (matrix multiplications), `lokr`, `lora`, `elementwise`, `norm` (RMSNorm on bf16, RMSNorm with rotary embedding), `attention` (accurate backward), `attention_ring` (attention backward on rings of cores) |
+| `python/p150a_kernels/ops/` | Kernel calls and input checks: `gemm` (matrix multiplications), `lokr`, `lora`, `elementwise`, `norm` (RMSNorm on bf16, RMSNorm with rotary embedding), `attention` (accurate backward), `attention_ring` (attention backward on rings of cores), `retile` (tiles into another shape and format), `addcast` (bf16 + fp32), `rotate` (rotary embedding) |
 | `python/p150a_kernels/autograd/` | Gradients: what is saved and in which order it is differentiated. `kept` holds layers that keep forward outputs to skip recomputation, `cut` the slice that drops leading tokens |
 | `python/p150a_kernels/backends/` | `registry.py` selects a backend. `kohakutt/` holds all Python that touches Kohaku-TT, and the build output |
 | `python/p150a_kernels/reference/` | Reference formulas, test cases and pass criteria, written with torch only |
@@ -14,7 +14,7 @@ English | [한국어](architecture.ko.md)
 | `python/p150a_kernels/precision/`, `benchmarking/` | Bitwise comparison of run records, measurement schedules |
 | `python/p150a_kernels/config.py`, `configs/hardware/` | Values that change with the card generation, and measured plans per core grid |
 | `cpp/include/p150a/`, `cpp/core/`, `cpp/primitives/` | Host code and device headers shared by the kernels |
-| `cpp/ops/{attention,gemm,lokr,lora,elementwise}/` | Host code per family, device code in `kernels/` |
+| `cpp/ops/{attention,gemm,lokr,lora,elementwise,tiles}/` | Host code per family, device code in `kernels/` |
 | `cpp/bindings/kohakutt/` | All C++ that touches Kohaku-TT or torch: registration of torch operations and programs, pass-through of bfp8 inputs |
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | Tests, kernel benchmarks and plan search, examples, build and run scripts |
 
@@ -50,7 +50,7 @@ We could not tell which of the two caused the stops: each change on its own also
 - To read bfp8 weights without unpacking them, one kohakutt function is redirected inside the current process. This is only enabled for the verified build.
 
 ## Language of the kernels
-New kernels are written in C++ only: host code in `cpp/ops/<family>/`, device code in its `kernels/` folder. The kernel DSL of Kohaku-TT is not used for new ones, because a DSL kernel runs only on that backend. Six older kernels are still written in it (`python/p150a_kernels/backends/kohakutt/tiles/`: `retile`, `addcast`, `rotate`, `softmax_bwd`, `situ`, `norm_rotate`).
+New kernels are written in C++ only: host code in `cpp/ops/<family>/`, device code in its `kernels/` folder. The kernel DSL of Kohaku-TT is not used, because a DSL kernel runs only on that backend. The DSL version of `norm_rotate`, from before its port, stays in `tests/card/norm_rotate_dsl.py` for the comparison in `card_norm_rotate_dsl.py`.
 
 ## Porting to another card
 1. Check the tile sizes and the L1 budget in `config.py`. The grid, the core coordinates and the free L1 are read from the device.

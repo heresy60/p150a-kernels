@@ -10,11 +10,16 @@ Apache License 2.0), folder aten/matmul/ktt_gemm, and were modified: the plan ru
 (from program.cpp), the multicast order in cpp/ops/gemm/kernels/gemm_a_writer.cpp and gemm_w_reader.cpp
 (from a_writer.cpp and w_reader.cpp) and the accumulation order in cpp/ops/gemm/kernels/gemm_compute.cpp
 (from compute.cpp). The original files and the LICENSE of Kohaku-TT have no copyright line.
-The vector functions of the SiTU kernel (python/p150a_kernels/backends/kohakutt/tiles/situ.py) are adapted
+The device kernels in cpp/ops/tiles/kernels/, those in cpp/ops/norm/kernels/ and situ_*.cpp in
+cpp/ops/elementwise/kernels/ started as the C++ that the kernel DSL of Kohaku-TT 0.1.0 generated from programs of this
+project. Names and comments were changed, constants became defines and repeated steps became loops.
+The vector functions of the SiTU kernel (cpp/ops/elementwise/kernels/situ.hpp) are adapted
 from TT-Metalium's ckernel_sfpu_tanh.h, ckernel_sfpu_exp.h, ckernel_sfpu_recip.h and ckernel_sfpu_binary.h
 (Apache License 2.0, Copyright 2023 and 2026 Tenstorrent USA, Inc., Copyright 2025 and 2026 Jason Davies) and
 were modified: constants are loaded once per face, the divisor is constant, and consecutive steps share one loop.
 The exponential in it is derived from code by Norbert Juffa. Its notice is at the end of this file.
+The three constants in set_constants (cpp/ops/norm/kernels/norm_rotate.hpp) are those of sqrt_init in TT-Metalium's
+ckernel_sfpu_sqrt.h (Apache License 2.0, Copyright 2026 Tenstorrent USA, Inc., Copyright 2025 Jason Davies).
 Two short functions of the ring attention backward (fence and round_for_matrix_unit in
 cpp/ops/attention/kernels/attention_ring_compute.cpp) are adapted from tt-train's relay_sdpa_bw in TT-Metalium,
 pull request #69796 (commit 562a6022b3), file relay_sdpa_bw_compute.cpp, functions unpacker_fence and
@@ -28,7 +33,7 @@ The code is compiled against the headers of TT-Metalium / TT-NN (Apache License 
 USA, Inc. and Tenstorrent AI ULC) and of the libraries they need, which tools/fetch_headers.sh downloads.
 They are not part of this repository.
 
-Notice of the exponential function (_sfpu_exp_fp32_accurate_ in ckernel_sfpu_exp.h, used in situ.py):
+Notice of the exponential function (_sfpu_exp_fp32_accurate_ in ckernel_sfpu_exp.h, used in situ.hpp):
 
 Copyright (c) 2015-2021, Norbert Juffa
 All rights reserved.

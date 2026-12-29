@@ -45,7 +45,7 @@ class LeftMix(torch.autograd.Function):
 
 def stacked(x, w1, w2, up_p, up_q, mask, stack, unstack):
     """The fastest arrangement of stock products for y = kron(w1, w2) x, x [.., T, Q*S] in bf16: slices are stacked along the rows, and w1 is mixed on the narrower side. The kernels are compared with this one.
-    stack(x, q, dtype) and unstack(h, p, shape, dtype) are the differentiable rearrangements of backends/kohakutt/tiles/retile.py (no arithmetic)."""
+    stack(x, q, dtype) and unstack(h, p, shape, dtype) are the differentiable rearrangements of ops/retile.py (no arithmetic)."""
 
     (p, q), (r, s) = w1.shape, w2.shape
     k = torch.mm(torch.mm(up_p, w1), up_q.t()) * mask

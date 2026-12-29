@@ -6,7 +6,7 @@ Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 �
 
 - **정밀도를 낮추지 않습니다.** 대부분의 커널은 기본 연산과 결과가 비트까지 같습니다. 같지 않은 것은 아래 표에 적었습니다.
 - **기본은 꺼져 있습니다.** 부르는 곳에서만 쓰입니다.
-- 호스트 코드와 카드 커널은 C++로 새로 작성했습니다. "빌드 필요 없음"이라고 적은 커널만 Kohaku-TT의 파이썬 커널 도구로 만들었습니다. 모델 코드는 들어 있지 않습니다.
+- 호스트 코드와 카드 커널은 C++로 새로 작성했습니다. 모델 코드는 들어 있지 않습니다.
 
 **0.3.2까지의 버전을 쓰고 있다면 업데이트하세요.** LoKr 학습 중에 드물게 카드가 멈출 수 있습니다. [한계](#한계)에 적었습니다.
 
@@ -17,7 +17,7 @@ Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 �
 p150a 1장, 110코어, 배치 1에서 잰 학습 한 스텝의 중앙값입니다(버전 0.4.0). 모델마다 설정이 다르므로 같은 표 안에서만 비교하세요.
 
 - **기본 연산**과 **커널 적용**: 사진 한 장으로 쟀습니다. 기본 연산은 2026-12-26에, 커널은 2026-12-27에 쟀습니다. 그사이 기본 연산이 쓰는 것은 바뀌지 않았습니다.
-- **커널 적용**에는 [고리 방식의 어텐션 역전파](docs/results.ko.md#고리-방식의-어텐션-역전파)가 들어 있습니다. 이것은 기본으로 꺼져 있습니다.
+- **커널 적용**에는 [고리 방식의 어텐션 역전파](docs/results.ko.md#고리-방식의-어텐션-역전파)가 들어 있습니다.
 - **실제 학습**: 커널을 켜고 실제로 학습한 중앙값입니다. 학습 사진과 설명글을 모두 쓰고, 스텝마다 기울기에 `inf`가 있는지 검사합니다. "-"는 이 버전과 설정으로 학습하지 않았다는 뜻입니다.
 - 이 값을 잰 뒤에 멀티캐스트를 고쳤습니다([한계](#한계)). 설정 여섯 가지를 다시 쟀고 스텝 시간 차이는 1% 안입니다.
 - 버전 0.4.1과 0.4.2는 이 학습들이 쓰는 배치를 바꾸지 않습니다. 그래서 스텝 시간을 다시 재지 않았습니다. 버전 0.4.3은 그중 하나를 바꿉니다. Krea 2의 LoKr factor 8, 1024 한 스텝이 표보다 약 15 ms 짧습니다(사진 한 장, 44스텝, 옛것과 새것을 번갈아 잼).
@@ -87,13 +87,12 @@ p150a 1장, 110코어, 배치 1에서 잰 학습 한 스텝의 중앙값입니�
 |  | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v`와 그 미분 둘 | 비트 같음 |
 |  | `modulate(n, a, b)` | `a * n + b` | 비트 같음 |
 |  | `scale_bwd(d, z, a, shift)`, 또는 `gated_add`와 `modulate`에 `bwd=True` | `gated_add`와 `modulate`의 역전파를 한 프로그램에서: `d * a`, `d * z`의 토큰 합, `d`의 토큰 합 | 비트 같음 |
-|  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))`와 그 미분. h와 g는 x의 앞뒤 절반. 중간 계산은 fp32, 빌드 필요 없음 | 비트 같음 |
-| **어텐션** | `ops.attention.attention_backward(grad, q, k, v, keys=, chunk=)` | 질의가 거의 한 토큰만 보는 층을 위한 fp32 역전파(dq, dk, dv). 이런 층에서는 보통의 묶음 역전파가 너무 부정확하다. softmax, 행 합, dS를 한 프로그램에서 계산. 빌드 필요 없음 | 비트는 다르다. 실제 입력에서 최악 오차가 30%에서 0.6%로 줄었다 |
-|  | `ops.attention_ring.precise(grad, q, k, v, keys=)` | 같은 역전파를 코어 고리에서, 늘 HiFi4로. `P150A_ATTENTION=ring`을 주면 크기가 맞을 때 `attention_backward`가 이것을 씀 | 비트는 다르다. 1024x1024의 실제 입력 26개에서 dq와 dk의 오차(중앙값)가 `attention_backward`보다 22\~55% 작았다 |
+|  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))`와 그 미분. h와 g는 x의 앞뒤 절반. 중간 계산은 fp32 | 비트 같음 |
+| **어텐션** | `ops.attention.attention_backward(grad, q, k, v, keys=)` | 질의가 거의 한 토큰만 보는 층을 위한 fp32 역전파(dq, dk, dv). 이런 층에서는 보통의 묶음 역전파가 너무 부정확하다. 코어 고리에서 프로그램 하나로, 늘 HiFi4로 계산. 65토큰부터 | 비트는 다르다. 1024x1024의 실제 입력 26개에서 최악 오차가 33%에서 0.8%로 줄었다 |
 |  | `ops.attention_ring.ordinary(grad, q, k, v, out, lse)` | 보통 어텐션 층의 역전파를 코어 고리에서. 순전파와 같은 정밀도로 돎 | 비트는 다르다. 실제 입력에서 dq와 dk의 오차는 기본 역전파보다 작았고 dv는 최대 0.07%p 컸다 |
 |  | `ops.attention.split_heads`, `join_heads` | `[1, L, H*D]` <-> `[H, L, D]`를 타일째로. 토큰 수는 아무 값이나 | 비트 같음 |
-|  | `ops.norm.norm_rotate(x, w, cos, sin)`, `norm_rotate_bwd` | q나 k의 머리(값 128개)마다 하는 RMSNorm과 로터리 위치 임베딩을 방향마다 한 프로그램으로. 빌드 필요 없음 | 비트 같음. 머리 줄 수가 코어보다 적은 입력과 1e-34보다 작은 값은 제외 |
-| **타일(빌드 필요 없음)** | `retile.stack`, `retile.unstack` | 마지막 축의 조각을 쌓고 푸는 일과 bf16 <-> fp32 변환을 한 번에 | 비트 같음 |
+|  | `ops.norm.norm_rotate(x, w, cos, sin)`, `norm_rotate_bwd` | q나 k의 머리(값 128개)마다 하는 RMSNorm과 로터리 위치 임베딩을 방향마다 한 프로그램으로 | 비트 같음. 머리 줄 수가 코어보다 적은 입력과 1e-34보다 작은 값은 제외 |
+| **타일** | `retile.stack`, `retile.unstack` | 마지막 축의 조각을 쌓고 푸는 일과 bf16 <-> fp32 변환을 한 번에 | 비트 같음 |
 |  | `addcast.add(y, d)` | bf16 + fp32 -> bf16을 한 번에. 어댑터 출력을 본체 출력에 더할 때 | 두 번 하던 반올림을 한 번만 해서 끝자리가 다를 수 있음 |
 |  | `rotate.rotate(x, cos, sin, shape)` | 로터리 위치 임베딩(half-split). 여섯 번 실행하던 것을 한 프로그램으로 | 비트 같음 |
 | **체크포인트** | `autograd.kept` | 순전파 출력을 남겨 체크포인트 재계산에서 행렬곱을 건너뜀. 메모리를 더 씀 | 비트 같음 |
@@ -163,14 +162,14 @@ h = pk.tile_map_gemm(x, a.t(), out_dtype=a.dtype) # bf16 x에서 바로 fp32 결
 - **LoRA rank.** 8, 16, 32, 64, 96, 128에서 시험했습니다. `UpAdd`, `SumUp`, `SumUpDown` 층은 B 쪽 역전파를 L1에 들어가면 프로그램 하나로, 안 들어가면 둘로, 그래도 안 되면 기본 연산으로 계산합니다. 묶은 순전파의 배치는 `autograd.lora.sum_layout`이 찾습니다. rank가 32의 배수가 아니면 A와 B를 먼저 `autograd.lora.whole_tiles(weight, dim)`에 넣으세요. fp64와 비교한 1,404가지에서 출력, dX, dA, dB의 오차는 모두 기본 연산의 1.02배 이하였습니다. 스텝 시간: [Krea 2](docs/models/krea2.ko.md#다른-lora-rank), [MOSS-Image](docs/models/moss.ko.md#다른-lora-rank).
 - **어댑터 배율.** LoRA는 B 자리에 `autograd.lora.scaled(B, alpha / rank)`를 넣으면 됩니다. LoKr은 `forward_lokr`와 `replay_lokr`에 `scale=`로 안에서 곱할 배율을 넘기세요. 그 출력에 이미 배율을 곱하는 코드라면 `1`을 넘기면 됩니다. `layer.scale`이 1이 아닌데 `scale=`이 없으면 `ValueError`가 납니다. 배율이 1이 아니면 층마다 작은 곱셈이 하나씩 늘고, 512x512 LoRA 학습 스텝에서 최대 4%입니다.
 - **정밀도.** 행렬곱, LoRA, LoKr 커널은 기본 연산처럼 `KTT_FIDELITY`와 `kohakutt.numerics`를 따릅니다. 기본은 HiFi2입니다. `fidelity=` 인자를 주면 그 값이 먼저입니다. 역전파는 순전파를 감싼 설정이 아니라 `backward()`를 부른 곳의 설정을 씁니다. 시험하지 않은 정밀도에서는 `Unsupported`를 내니, 호출한 쪽이 기본 연산으로 돌려야 합니다. 오차와 스텝 시간: [docs/results.ko.md](docs/results.ko.md#정밀도).
-- **고리 방식의 어텐션 역전파.** 기본은 꺼져 있습니다. 패키지를 불러오기 전에 `P150A_ATTENTION=ring`을 주면 크기가 맞는 곳에서 `attention_backward`가 고리를 씁니다. `attention_ring.ordinary`는 부르는 곳에서만 돕니다.
+- **고리 방식의 어텐션 역전파.** `attention_backward`는 늘 고리를 씁니다. 고리에는 32토큰씩 맡는 코어가 3개 이상 필요해서, 64토큰 이하는 `Unsupported`로 거절합니다. 그때는 부르는 쪽이 기본 연산을 쓰면 됩니다. 이전 버전의 `P150A_ATTENTION=ring` 설정은 이제 필요 없고, 있어도 아무 일도 하지 않습니다. `attention_ring.ordinary`는 부르는 곳에서만 돕니다.
 
 | 커널 | 시험한 정밀도 |
 |---|---|
 | 행렬곱 | HiFi2, HiFi3, HiFi4 |
 | LoRA, LoKr | HiFi2, HiFi4 |
 | `attention_ring.ordinary` | HiFi2, HiFi3 |
-| `attention_ring.precise` | 늘 HiFi4 |
+| `attention_backward` | 늘 HiFi4 |
 
 ## 권장 설정: `KTT_NORM_DYNAMIC=0`
 `kohakutt` 0.1.0의 `F.rms_norm`은 드물게 타일 한 줄(32행)이 틀린 값을 오류 없이 돌려줍니다. PyTorch와 `kohakutt`만으로 재현되므로 이 패키지를 쓰지 않아도 생길 수 있습니다. `ops.rms_norm`이 쓰는 bf16 입력에서 fp32보다 자주 나옵니다. `KTT_NORM_DYNAMIC=0`을 주면 우리 시험에서는 나오지 않았습니다.

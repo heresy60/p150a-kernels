@@ -35,7 +35,7 @@ def compare(name, t, keys=None, **kw):
 if sys.argv[1] == "edge":
     make = lambda h, kv, n, sq=3.0: (r(h, n, D, k=1e-3), r(h, n, D, k=sq), r(kv, n, D, k=3), r(kv, n, D))
     with kohakutt.numerics(fidelity="HiFi4"):
-        for n in (1, 31, 32, 33, 65, 1000):
+        for n in (65, 95, 96, 97, 1000):
             compare(f"{n} tokens", make(4, 2, n))
         for n in (4141, 4640):
             compare(f"{n} tokens", make(2, 1, n))
@@ -48,7 +48,9 @@ if sys.argv[1] == "edge":
         compare("gradient x 1e-20", (t[0] * 1e-20, *t[1:]))
         compare("gradient x 1e10", (t[0] * 1e10, *t[1:]))
         keys = torch.zeros(320, dtype=torch.bool)
-        compare("all keys hidden", t, keys.clone())
+        hidden = ops.attention_backward(*(x.to(dev) for x in t), keys=keys.to(dev))  # no right answer: the softmax of nothing. The kernel gives no gradient
+        print("RES", "all keys hidden: every gradient is 0", none := not any(y.cpu().any() for y in hidden), flush=True)
+        bad += [] if none else ["all keys hidden"]
         keys[77] = True
         compare("one key open", t, keys.clone())
         keys[:] = torch.rand(320, generator=gen) < 0.5

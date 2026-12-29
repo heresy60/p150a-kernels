@@ -5,6 +5,7 @@ import torch
 
 from ..backends import registry
 from ..config import Unsupported
+from ..ops.addcast import add
 from ..ops.gemm import sum_gemm, tile_map_gemm
 from ..ops.lora import lora_down, lora_down_bwd, lora_dx, lora_up_bwd, lora_up_bwd_separate
 from ..runtime import auto
@@ -45,7 +46,7 @@ class UpAdd(torch.autograd.Function):
     @staticmethod
     def forward(ctx, y, h, b):
         ctx.save_for_backward(h, b)
-        return registry.backend().addcast.add(y, torch.nn.functional.linear(h, b))
+        return add(y, torch.nn.functional.linear(h, b))
 
     @staticmethod
     def backward(ctx, g):
@@ -150,7 +151,7 @@ def sum_layout(x, h, b, weight):
     with torch.no_grad():
         if r <= 32:
             value = lambda: h() if callable(h) else h
-            return auto.pick("LoRA sum", key, lambda: registry.backend().addcast.add(linear(x, weight), linear(value(), b)), lambda kb: summed(x, value(), b, weight, kb))
+            return auto.pick("LoRA sum", key, lambda: add(linear(x, weight), linear(value(), b)), lambda kb: summed(x, value(), b, weight, kb))
         box = []
 
         def draw():
@@ -162,5 +163,5 @@ def sum_layout(x, h, b, weight):
 
         whole = r // 32
         j = auto.pick("LoRA sum, adapter", key, lambda: linear(*draw()), lambda k: tile_map_gemm(draw()[0], draw()[1].t(), out_dtype=b.dtype, kb=k), range(whole, 0, -1))
-        kb = None if j is None else auto.pick("LoRA sum", key, lambda: registry.backend().addcast.add(linear(x, weight), linear(*draw())), lambda k: summed(x, *draw(), weight, (k, j)))
+        kb = None if j is None else auto.pick("LoRA sum", key, lambda: add(linear(x, weight), linear(*draw())), lambda k: summed(x, *draw(), weight, (k, j)))
         return None if kb is None else (kb, j)

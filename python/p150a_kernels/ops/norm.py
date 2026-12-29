@@ -1,9 +1,10 @@
 """rms_norm: RMSNorm straight from bf16. Not a new kernel but the stock device operation: it computes the statistics and the product in fp32 internally, so the input does not need an fp32 copy first.
 norm_rotate: the norm of a query or key together with its rotary embedding, one kernel each way."""
+import struct
+
 import torch
 
-from ..backends import registry
-from ..config import Unsupported
+from ..config import SCALAR, Unsupported
 from ..runtime import auto
 from ..runtime import launch as core
 
@@ -47,13 +48,19 @@ def _head_check(x, weight, cos, sin, d=None):
         raise Unsupported("fp32 tables of (L, 64), see half_tables")
 
 
+def _launch(x, weight, cos, sin, eps, d=None):
+    heads = x.shape[-1] // HEAD
+    spec = [int(d is not None), x.numel() // (32 * HEAD), heads, int(weight.dtype == torch.float32), struct.unpack("<I", struct.pack("<f", eps))[0]]
+    return core.launch("norm_rotate", [core.plain(t) for t in (x, weight, cos, sin, *(() if d is None else (d,)))], spec, [x.dim(), *x.shape], [SCALAR[x.dtype]])[0]
+
+
 def norm_rotate(x, weight, cos, sin, eps=1e-6):
     """RMS norm over each head of 128 values, times weight, rounded to bf16, then the half-split rotary embedding. x [.., L, heads*128] bf16 -> same shape. Same bits as the stock steps."""
     _head_check(x, weight, cos, sin)
-    return registry.backend().norm_rotate.norm_rotate(core.plain(x), weight, core.plain(cos), core.plain(sin), float(eps))
+    return _launch(x, weight, cos, sin, eps)
 
 
 def norm_rotate_bwd(d, x, weight, cos, sin, eps=1e-6):
     """Derivative of norm_rotate for x."""
     _head_check(x, weight, cos, sin, d)
-    return registry.backend().norm_rotate.norm_rotate_bwd(core.plain(d), core.plain(x), weight, core.plain(cos), core.plain(sin), float(eps))
+    return _launch(x, weight, cos, sin, eps, d)

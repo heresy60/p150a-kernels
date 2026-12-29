@@ -1,9 +1,9 @@
-"""The tile kernels retile, addcast and rotate against the stock operations: bits and time. No build needed. python benchmarks/bench_tiles.py [tokens]"""
+"""The tile kernels retile, addcast and rotate against the stock operations: bits and time. python benchmarks/bench_tiles.py [tokens]"""
 import json, os, sys
 os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "30")
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."); sys.path[:0] = [R + "/python", R + "/benchmarks"]
 import kohakutt, torch
-from p150a_kernels.backends.kohakutt.tiles import addcast, retile, rotate
+from p150a_kernels.ops import addcast, retile, rotate
 from abba import abba
 dev = kohakutt.device(0); g = torch.Generator().manual_seed(7); torch.set_grad_enabled(False); bf, f32 = torch.bfloat16, torch.float32
 M, heads, C = int(sys.argv[1]) if len(sys.argv) > 1 else 4160, 48, 6144

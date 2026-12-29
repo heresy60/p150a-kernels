@@ -167,16 +167,16 @@
   {
    "kernel": "attention_backward",
    "operation": "accurate backward, 24 heads x 128, 24 k/v heads",
-   "before": 137.9,
-   "after": 71.2,
-   "date": "2026-12-25"
+   "before": 137.3,
+   "after": 26.5,
+   "date": "2026-12-29"
   },
   {
    "kernel": "attention_backward",
    "operation": "accurate backward, 48 heads x 128, 12 k/v heads",
-   "before": 239.3,
-   "after": 134.8,
-   "date": "2026-12-25"
+   "before": 237.9,
+   "after": 51.9,
+   "date": "2026-12-29"
   },
   {
    "kernel": "retile.stack",

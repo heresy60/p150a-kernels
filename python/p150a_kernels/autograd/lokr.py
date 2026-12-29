@@ -6,7 +6,7 @@ from ..config import Unsupported
 from ..ops.lokr import fused_backward, gemm_add, mix, mm_mix, permute, slice_gram, token_gram
 from ..reference.lokr import stacked
 from ..runtime import launch as core
-from . import lokr_sizes
+from . import lokr_sizes, retile
 from .lora import scaled
 
 
@@ -77,7 +77,7 @@ def _stock_grads(x, w1, w2t, up_p, up_q, mask, g, need, forward):
     """(dX, dW1, dW2) of the stock operations, for a backward() called in a fidelity in which the kernels refuse this size. It computes the forward again, in the fidelity that one had."""
     if not any(need):  # only the base output has a gradient
         return [None] * 3
-    retile, turned = registry.backend().retile, w2t.is_contiguous()
+    turned = w2t.is_contiguous()
     piece = lokr_sizes.stock_piece(w1, w2t.t(), turned, x) or x.shape[-2]
     with lokr_sizes.own_graph():
         leaves = [v.detach().requires_grad_(n) for v, n in zip((x, w1, w2t), need)]
@@ -156,7 +156,7 @@ def _gram(a, b, w2t):
 def _rows(v, n):
     """[rows, n] in fp32 from flat [.., T, m*n] or stacked [T/32, m*32, n]."""
     if v.shape[-1] != n or v.dtype != torch.float32:
-        v = registry.backend().retile.stack(v, v.shape[-1] // n, torch.float32)
+        v = retile.stack(v, v.shape[-1] // n, torch.float32)
     return v.reshape(-1, n)
 
 

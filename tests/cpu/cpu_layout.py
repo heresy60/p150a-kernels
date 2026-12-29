@@ -45,6 +45,8 @@ for first, p in runs.items():
 files = [f for f in glob.glob(PKG + "/**/*.py", recursive=True)]
 leak = [f[len(PKG) + 1:] for f in files if "/backends/kohakutt/" not in f and any(l == 0 and m.split(".")[0] == "kohakutt" for l, m in imports(f))]
 check("only backends/kohakutt has Python that calls kohakutt", not leak, leak)
+leak = [f[len(PKG) + 1:] for f in files if any(m == "kohakutt.dsl" or m.startswith("kohakutt.dsl.") for _, m in imports(f)) or "kohakutt.dsl" in open(f, encoding="utf-8").read()]
+check("no kernel in the package is written in the kernel DSL of Kohaku-TT", not leak, leak)
 COMMON = ("core", "ops", "include", "primitives")  # the folders of cpp/ that know no backend. What depends on one goes to cpp/bindings
 
 

@@ -38,8 +38,8 @@ This page has the times of the kernels themselves, which depend on the layer siz
 | `scale_bwd` | backward of a \* n + b | 0.980 | 0.523 | -46.6% |
 | `situ` | SiTU, 16384 -> 8192, forward | 10.550 | 1.202 | -88.6% |
 | `situ_bwd` | SiTU, backward | 23.302 | 1.380 | -94.1% |
-| `attention_backward` | accurate backward, 24 heads x 128, 24 k/v heads | 137.900 | 71.200 | -48.4% |
-| `attention_backward` | accurate backward, 48 heads x 128, 12 k/v heads | 239.300 | 134.800 | -43.7% |
+| `attention_backward` | accurate backward, 24 heads x 128, 24 k/v heads | 137.300 | 26.500 | -80.7% |
+| `attention_backward` | accurate backward, 48 heads x 128, 12 k/v heads | 237.900 | 51.900 | -78.2% |
 | `retile.stack` | stack 6144 as 8 slices, bf16 -> fp32 | 1.438 | 0.398 | -72.3% |
 | `retile.unstack` | unstack 8 slices, fp32 -> bf16 | 1.393 | 0.352 | -74.7% |
 | `addcast.add` | bf16 + fp32, width 6144 | 0.689 | 0.474 | -31.2% |
@@ -54,39 +54,20 @@ Small inputs (around 100 tokens) can be slower than the stock operations.
 
 ### Accuracy of `attention_backward`
 
-Worst relative error against fp64 on inputs from real training steps of the blocks that use it, without the rings. "Before" (left) is the same formula built from stock operations in fp32.
-
-| Model | Method | Rank / factor | Resolution | Images | dq | dk | dv |
-|---|---|---|---|---:|---:|---:|---:|
-| Krea 2 | LoKr | factor 8 | 512x512 | 26 | 1.01% -> 0.26% | 30.3% -> 0.59% | 22.1% -> 0.31% |
-| Krea 2 | LoRA | rank 32 | 512x512 | 26 | 0.72% -> 0.25% | 7.8% -> 0.37% | 7.8% -> 0.54% |
-| Krea 2 | LoKr | factor 8 | 1024x1024 | 1 (6 steps) | 0.66% -> 0.26% | 23.1% -> 0.53% | 10.8% -> 0.17% |
-| MOSS-Image | LoRA | rank 32 | 512x512 | 20 | 0.42% -> 0.25% | 1.03% -> 0.43% | 0.38% -> 0.14% |
-
-In the Krea 2 block the scores are in the thousands. There the fp32 matrix product alone is off by enough to change which token the softmax picks, so q and k are split into their leading 8 bits and the rest. On the first MOSS-Image input we tried, dq was slightly worse (0.175% -> 0.189%). On the 20 training images in the table all 60 values got better, so the MOSS-Image results now use this function. The next section has 26 images at 1024x1024 for both models.
-
-### Attention backward on rings
-
-`ops.attention_ring` keeps the keys on rings of cores and moves packets of query rows around them. It is off by default (`P150A_ATTENTION=ring`).
-
-Time of `attention_backward` for the token counts of our training images at 1024x1024, ms per call, 2026-12-27:
-
-| Model | Query / key heads x 128 | Tokens | Without rings | On rings | Change |
-|---|---:|---:|---:|---:|---:|
-| Krea 2 | 48 / 12 | 4,192 | 143.11 | 54.57 | -61.9% |
-| Krea 2 | 48 / 12 | 3,936 | 125.44 | 47.72 | -62.0% |
-| MOSS-Image | 24 / 24 | 4,141 | 77.03 | 26.66 | -65.4% |
-
-Relative error against fp64 in that block, on inputs from real training steps at 1024x1024 with 26 images. Each cell is dq / dk / dv.
+Relative error against fp64 in the block that uses it, on inputs from real training steps at 1024x1024 with 26 images. Each cell is dq / dk / dv.
 
 | Model | Backward | Median | Worst image |
 |---|---|---:|---:|
 | Krea 2 | Formulas from stock operations | 0.607 / 1.229 / 1.329% | 1.122 / 33.011 / 25.409% |
-| Krea 2 | `attention_backward` | 0.218 / 0.216 / 0.091% | 0.238 / 0.528 / 0.850% |
-| Krea 2 | `attention_backward` on rings | 0.099 / 0.136 / 0.091% | 0.117 / 0.506 / 0.832% |
+| Krea 2 | `attention_backward` | 0.099 / 0.136 / 0.091% | 0.117 / 0.506 / 0.832% |
 | MOSS-Image | Formulas from stock operations | 0.432 / 0.447 / 0.220% | 1.340 / 1.470 / 0.549% |
-| MOSS-Image | `attention_backward` | 0.281 / 0.252 / 0.066% | 0.459 / 0.509 / 0.183% |
-| MOSS-Image | `attention_backward` on rings | 0.220 / 0.188 / 0.064% | 0.423 / 0.487 / 0.183% |
+| MOSS-Image | `attention_backward` | 0.220 / 0.188 / 0.064% | 0.423 / 0.487 / 0.183% |
+
+In the Krea 2 block the scores are in the thousands. There the fp32 matrix product alone is off by enough to change which token the softmax picks, so q and k are split into their leading 8 bits and the rest.
+
+### Attention backward on rings
+
+`ops.attention_ring` keeps the keys on rings of cores and moves packets of query rows around them. `attention_backward` always runs this way. For the token counts of our training images at 1024x1024 it takes 47.72 ms (3,936 tokens) and 54.57 ms (4,192 tokens) per call with Krea 2, and 26.66 ms (4,141 tokens) with MOSS-Image (2026-12-27).
 
 `attention_ring.ordinary` replaces the stock backward of ordinary layers. With 24 heads and 4,141 tokens it takes 5.40 ms instead of 6.21 ms in HiFi2, and 6.47 ms instead of 7.14 ms in HiFi3. We compared its errors in four MOSS-Image layers with the same 26 images in HiFi2 (range of the medians over the layers):
 
@@ -97,7 +78,7 @@ Relative error against fp64 in that block, on inputs from real training steps at
 
 - dq and dk got better in all four layers for all 26 images. dv got worse for most images, by at most 0.07 percentage points.
 - On random values the result is different: there dq has 11% to 14% more error than with the stock backward in HiFi2.
-- In training at 1024x1024 the rings save 51 to 52 ms per step with Krea 2 and 84 to 89 ms with MOSS-Image (30 steps, measured in turns). At 512x512 they save 2 to 9 ms.
+- Compared with the `attention_backward` without rings that versions up to 0.4.3 used by default, the rings save 51 to 52 ms per training step at 1024x1024 with Krea 2 and 84 to 89 ms with MOSS-Image (30 steps, measured in turns). At 512x512 they save 2 to 9 ms.
 
 ### Fidelity
 

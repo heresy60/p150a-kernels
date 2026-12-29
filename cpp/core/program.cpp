@@ -102,7 +102,7 @@ namespace p150a {
 
     KernelDescriptor data_kernel(
         const std::string& file, int rv, const std::vector<CoreRange>& cores, const KernelDescriptor::RuntimeArgs& args,
-        const std::vector<uint32_t>& common, const ttnn::Tensor& dram_like,
+        const std::vector<uint32_t>& common, const std::vector<ttnn::Tensor>& tensors,
         const std::vector<std::pair<std::string, std::string>>& defines
     ) {
         if (common.size() > 255) {
@@ -111,7 +111,9 @@ namespace p150a {
         KernelDescriptor k;
         k.kernel_source = kernel_path(file);
         k.core_ranges = CoreRangeSet(cores).merge_ranges();
-        k.compile_time_args = TensorAccessorArgs(*dram_like.buffer()).get_compile_time_args();
+        for (const auto& t : tensors) {
+            TensorAccessorArgs(*t.buffer()).append_to(k.compile_time_args);
+        }
         k.defines = defines;
         // The program cache of Kohaku-TT does not look at the number of arguments and just swaps them in. This makes a different count a different program.
         size_t most = 0;

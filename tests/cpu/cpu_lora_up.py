@@ -16,7 +16,7 @@ bad, bf, f32 = [], torch.bfloat16, torch.float32
 gen = torch.Generator().manual_seed(5)
 launch.grid_key = lambda: ("test",)
 now = ["HiFi2"]
-al.registry.backend = lambda: type("B", (), {"addcast": type("A", (), {"add": staticmethod(lambda y, d: y + d.to(y.dtype))}), "fidelity": staticmethod(lambda: now[0])})
+al.registry.backend = lambda: type("B", (), {"fidelity": staticmethod(lambda: now[0])})
 
 
 def check(name, good, note=""):

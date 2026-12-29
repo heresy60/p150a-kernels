@@ -26,6 +26,7 @@ from ..backends import registry
 from ..config import Unsupported
 from ..ops.lokr import fused_backward, kb_for, mix, mm_mix
 from ..runtime import launch as core
+from . import retile
 
 LIMIT = 1.02  # error against fp64, relative to the stock version
 SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "lokr", config.HARDWARE + ".json")
@@ -265,7 +266,6 @@ class Measure:
     def stock_forward(self, x, w1, w2t, piece):
         from ..reference.lokr import stacked
 
-        retile = registry.backend().retile
         return torch.cat([stacked(v, w1, w2t.t(), self.up_p, self.up_q, self.mask, retile.Stack.apply, retile.Unstack.apply) for v in x.split(piece, -2)], -2)
 
     def stock(self, exact=False):

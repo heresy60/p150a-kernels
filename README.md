@@ -6,7 +6,7 @@ Kernels that speed up LoRA and LoKr training on the Tenstorrent **p150a** (Black
 
 - **No loss of precision.** Most kernels return exactly the same bits as the stock operations. The exceptions are listed below.
 - **Off by default.** A kernel only runs where you call it.
-- Host code and device kernels are written in C++. The kernels marked "no build needed" use the Python kernel DSL of Kohaku-TT instead. There is no model code in this repository.
+- Host code and device kernels are written in C++. There is no model code in this repository.
 
 **Please update from version 0.3.2 or earlier.** Those versions can, in rare cases, stop the card during LoKr training. See [Limits](#limits).
 
@@ -17,7 +17,7 @@ Design: [docs/architecture.md](docs/architecture.md)
 Median time of one training step on one p150a with 110 cores and batch 1, version 0.4.0. Settings differ between models, so compare only within a table.
 
 - **Stock operations** and **With the kernels**: one image. The stock operations were measured on 2026-12-26 and the kernels on 2026-12-27. Nothing that the stock operations use changed in between.
-- **With the kernels** includes the [attention backward on rings](docs/results.md#attention-backward-on-rings), which is off by default.
+- **With the kernels** includes the [attention backward on rings](docs/results.md#attention-backward-on-rings).
 - **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that we did not train with this version and setting.
 - The multicasts were fixed after these measurements ([Limits](#limits)). We measured six of the settings again, and their step times changed by less than 1%.
 - Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again. Version 0.4.3 changes one of them: a step of Krea 2 with LoKr factor 8 at 1024 takes about 15 ms less than in the table (44 steps with one image, old and new in turns).
@@ -87,13 +87,12 @@ Times per kernel: [docs/results.md](docs/results.md)
 |  | `swiglu(u, v)`, `swiglu_bwd` | `silu(u) * v` and both gradients | Bit-identical |
 |  | `modulate(n, a, b)` | `a * n + b` | Bit-identical |
 |  | `scale_bwd(d, z, a, shift)`, or `gated_add` and `modulate` with `bwd=True` | Backward of `gated_add` and `modulate` in one program: `d * a`, the sum of `d * z` and the sum of `d` over the tokens | Bit-identical |
-|  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))` with h and g in the two halves of x, and its gradient. fp32 inside, no build needed | Bit-identical |
-| **Attention** | `ops.attention.attention_backward(grad, q, k, v, keys=, chunk=)` | dq, dk and dv in fp32 for layers whose queries look almost only at one token, where the usual fused backward is too inaccurate. Softmax, row sums and dS run in one program, no build needed | Not bit-identical. On real inputs the worst error fell from 30% to 0.6% |
-|  | `ops.attention_ring.precise(grad, q, k, v, keys=)` | The same backward on rings of cores, always in HiFi4. `attention_backward` uses it if `P150A_ATTENTION=ring` is set and the shape fits | Not bit-identical. On 26 real inputs at 1024x1024 the median errors of dq and dk were 22% to 55% smaller than with `attention_backward` |
+|  | `situ(x, up, gate)`, `situ_bwd` | SiTU, `(B tanh(g/B) sigmoid(g)) * (A tanh(h/A))` with h and g in the two halves of x, and its gradient. fp32 inside | Bit-identical |
+| **Attention** | `ops.attention.attention_backward(grad, q, k, v, keys=)` | dq, dk and dv in fp32 for layers whose queries look almost only at one token, where the usual fused backward is too inaccurate. One program on rings of cores, always in HiFi4. Needs 65 tokens or more | Not bit-identical. On 26 real inputs at 1024x1024 the worst error fell from 33% to 0.8% |
 |  | `ops.attention_ring.ordinary(grad, q, k, v, out, lse)` | Backward of an ordinary attention layer on rings of cores, in the fidelity of its forward | Not bit-identical. On real inputs the errors of dq and dk were smaller than with the stock backward, and that of dv up to 0.07 percentage points larger |
 |  | `ops.attention.split_heads`, `join_heads` | `[1, L, H*D]` <-> `[H, L, D]` by whole tiles, for any token count | Bit-identical |
-|  | `ops.norm.norm_rotate(x, w, cos, sin)`, `norm_rotate_bwd` | RMSNorm over each head of 128 values and the rotary embedding of a query or key, in one program each way, no build needed | Bit-identical, except for inputs with fewer rows of heads than cores and for values below 1e-34 |
-| **Tiles (no build needed)** | `retile.stack`, `retile.unstack` | Stacks the slices of the last axis (and back) and converts bf16 <-> fp32 in one step | Bit-identical |
+|  | `ops.norm.norm_rotate(x, w, cos, sin)`, `norm_rotate_bwd` | RMSNorm over each head of 128 values and the rotary embedding of a query or key, in one program each way | Bit-identical, except for inputs with fewer rows of heads than cores and for values below 1e-34 |
+| **Tiles** | `retile.stack`, `retile.unstack` | Stacks the slices of the last axis (and back) and converts bf16 <-> fp32 in one step | Bit-identical |
 |  | `addcast.add(y, d)` | bf16 + fp32 -> bf16 in one step, for adding an adapter output to the base output | Rounds once instead of twice, so the last digit can differ |
 |  | `rotate.rotate(x, cos, sin, shape)` | Rotary position embedding (half-split) in one program instead of six | Bit-identical |
 | **Checkpointing** | `autograd.kept` | Keeps forward outputs so that checkpoint recomputation skips the matrix multiplication. Uses more memory | Bit-identical |
@@ -163,14 +162,14 @@ Inputs a kernel cannot handle are refused with `Unsupported` before anything rea
 - **LoRA rank.** Tested with rank 8, 16, 32, 64, 96 and 128. The layers `UpAdd`, `SumUp` and `SumUpDown` compute the backward of B in one program if it fits in L1, in two if it does not, and with the stock operations if neither fits. `autograd.lora.sum_layout` finds the layout of the summed forward. If the rank is not a multiple of 32, pass A and B through `autograd.lora.whole_tiles(weight, dim)` first. In 1,404 comparisons with fp64 the errors of the output, dX, dA and dB were at most 1.02 times those of the stock operations. Step times: [Krea 2](docs/models/krea2.md#other-lora-ranks), [MOSS-Image](docs/models/moss.md#other-lora-ranks).
 - **Adapter scale.** For LoRA pass `autograd.lora.scaled(B, alpha / rank)` as B. For LoKr pass `scale=` to `forward_lokr` and `replay_lokr`: the factor to apply inside, or `1` if your code already multiplies their output. If `layer.scale` is not 1 and `scale=` is missing, they raise `ValueError`. A scale other than 1 costs one small product per layer and pass, up to 4% of a 512x512 LoRA step.
 - **Fidelity.** The matrix, LoRA and LoKr kernels follow `KTT_FIDELITY` and `kohakutt.numerics`, as the stock operations do. The default is HiFi2. A `fidelity=` argument takes precedence. A backward uses the setting at the place where `backward()` is called, not the one around the forward. In a fidelity that the tests do not cover, the kernels raise `Unsupported`, and the caller should run the stock operation. Errors and step times: [docs/results.md](docs/results.md#fidelity).
-- **Attention backward on rings.** Off by default. Set `P150A_ATTENTION=ring` before the package is imported, and `attention_backward` uses the ring wherever the shape fits. `attention_ring.ordinary` only runs where you call it.
+- **Attention backward on rings.** `attention_backward` always uses the rings. With 64 tokens or fewer it raises `Unsupported`, because a ring has at least 3 cores with 32 tokens each, and the caller should run the stock operations. The setting `P150A_ATTENTION=ring` of earlier versions is no longer needed and has no effect. `attention_ring.ordinary` only runs where you call it.
 
 | Kernels | Tested fidelities |
 |---|---|
 | Matrix multiplication | HiFi2, HiFi3, HiFi4 |
 | LoRA, LoKr | HiFi2, HiFi4 |
 | `attention_ring.ordinary` | HiFi2, HiFi3 |
-| `attention_ring.precise` | always HiFi4 |
+| `attention_backward` | always HiFi4 |
 
 ## Recommended setting: `KTT_NORM_DYNAMIC=0`
 `F.rms_norm` of `kohakutt` 0.1.0 sometimes returns one wrong tile row (32 rows) without raising an error. We reproduced it with PyTorch and `kohakutt` alone, so it can happen without this package too. Inputs in bf16, which `ops.rms_norm` uses, hit it more often than fp32. We have not seen it with `KTT_NORM_DYNAMIC=0`:

@@ -26,6 +26,20 @@ for s, r, block in ((12, 12, 12), (24, 24, 12), (15, 15, 5), (40, 15, 5), (48, 1
     v = [re.search(r"s/core (\d+) .* chunk (\d+)x(\d+) reduce (\S+) cb (\d+)", o.explain("lokr_fused", [1, 34, 8, 8, r, s, 0, 2048, 2048, db, 1, 1, -1], 11, 10, core.BUDGET)).groups() for db in (2048, 4096)]
     ok(("R block", s, r, v), all(int(u[2]) == block for u in v))
     ok(("an fp32 dX takes 2 * chunk * s/core tiles of 2 KB more", s, r, v), v[0][:4] == v[1][:4] and int(v[1][4]) - int(v[0][4]) == 2 * int(v[0][1]) * int(v[0][0]) * 2048)
+for g in ((11, 10), (12, 10), (3, 2), (1, 1)):  # tile kernels: at least 4 tiles (or 1 group) per core, the core count rounded up to a fixed step, and every one given out once. With 1 group at least, rounding up can leave cores without work (5 groups on 6 cores)
+    steps = [v for v in (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96) if v < g[0] * g[1]] + [g[0] * g[1]]
+    for op, formats, least in (("retile", (0, 1), 4), ("add_cast", (), 4), ("rotate", (), 1), ("situ", (1, 0x41C80000, 0x40800000), 1), ("norm_rotate", (0, 0x358637BD), 1)):
+        wrong = []
+        for tiles in (*range(1, 600), 6528, 24960, 66560):
+            c, base, extra = map(int, re.search(r"cores (\d+) (?:tiles|groups) (\d+)\+(\d+)", o.explain(op, [*[0] * (op in ("situ", "norm_rotate")), tiles, *[tiles] * (op == "norm_rotate"), *formats], *g, core.BUDGET)).groups())
+            if c != next((v for v in steps if v >= tiles // least), steps[-1]) or base * c + extra != tiles or extra >= c or not base and least > 1: wrong.append((tiles, c, base, extra))
+        ok((op, "gives out every tile", g, wrong[:3]), not wrong)
+for name, op, spec in (("rotate: 4 * groups needs more than 32 bits", "rotate", [2**30 + 1]), ("situ: 2 * tiles needs more than 32 bits", "situ", [0, 2**31 + 2, 1, 0x41C80000, 0x40800000]), ("situ: direction 2", "situ", [2, 4, 2, 0x41C80000, 0x40800000]),
+                       ("situ: rows of unequal length", "situ", [0, 5, 2, 0x41C80000, 0x40800000]), ("rotate: nothing to do", "rotate", [0]), ("retile: unknown format", "retile", [4, 2, 0]),
+                       ("norm_rotate: 4 * groups needs more than 32 bits", "norm_rotate", [0, 2**30 + 1, 1, 0, 0x358637BD]), ("norm_rotate: heads do not divide the groups", "norm_rotate", [0, 5, 2, 0, 0x358637BD]), ("norm_rotate: no heads", "norm_rotate", [0, 4, 0, 0, 0x358637BD]),
+                       ("norm_rotate: eps is inf", "norm_rotate", [0, 4, 2, 0, 0x7F800000]), ("norm_rotate: unknown weight format", "norm_rotate", [0, 4, 2, 2, 0x358637BD]), ("norm_rotate: too many table rows for L1", "norm_rotate", [0, 12100, 1, 0, 0x358637BD])):
+    try: o.explain(op, spec, 11, 10, core.BUDGET); ok(name, False)
+    except (RuntimeError, ValueError): ok(name, True)
 full = lambda x, y: [(i, j) for i in range(x) for j in range(y)]
 ok("11x10", core.rectangle(full(11, 10)) == (11, 10)); ok("12x10", core.rectangle(full(12, 10)) == (12, 10))
 for name, w in (("hole", [c for c in full(12, 10) if c != (4, 7)]), ("part of the last column missing", full(12, 10)[:-1]), ("duplicate", full(2, 2) + [(0, 0)])):

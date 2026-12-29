@@ -20,7 +20,7 @@ As of 2026-12-28, version 0.4.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1
 
 - **Stock operations** and **With the kernels**: one image with 64 text tokens, two runs of each in turns. Medians of 10 and 30 steps, without the first 6 steps of every run. The stock operations are from 2026-12-26, the kernels from 2026-12-27, before the multicasts were fixed. With the fix, four of these settings (rank 32 and factor 8) changed by less than 1%.
 - **Real training**: 26 images, each caption padded only to its own multiple of 32 tokens, gradients checked for `inf` in every step. "-" means not trained with this version.
-- With the kernels = all kernels that apply, the functions without new device code, the attention in HiFi4 as described [below](#attention-in-hifi4), `gated_add` with `way=1`, the time embedding and modulation values computed in HiFi4, and `attention_backward` on rings (`P150A_ATTENTION=ring`). `KTT_NORM_DYNAMIC=0` in all columns.
+- With the kernels = all kernels that apply, the functions without new device code, the attention in HiFi4 as described [below](#attention-in-hifi4), `gated_add` with `way=1`, the time embedding and modulation values computed in HiFi4, and `attention_backward` on rings. `KTT_NORM_DYNAMIC=0` in all columns.
 - With the kernels of 0.3.0 the card ran at 1,140 to 1,340 MHz instead of 1,350 MHz, which cost part of the gain: [clock and power](../results.md#clock-and-power).
 - Factor 4 was run with every block checkpointed, and was not measured at 1024x1024.
 - At 1024x1024 the stock operations do not fit in L1 with factor 16 and were run in pieces.

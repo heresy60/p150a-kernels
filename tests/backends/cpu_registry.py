@@ -73,8 +73,8 @@ assert not check.errors(t, names, (x, x), (x,))[0] and not check.errors(t, names
 sys.meta_path.insert(0, Block()); import p150a_kernels as pk; from p150a_kernels import core
 e = error(core.ops); assert isinstance(e, ImportError) and not isinstance(e, pk.Unsupported), repr(e)""",
     "choosing tt_crank": """
-os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import p150a_kernels as pk; from p150a_kernels import core, retile
-for f in (core.ops, core.grid_key, pk.stats, retile._op, lambda: core.launch("gemm", [], [1], [], [])):
+os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import p150a_kernels as pk; from p150a_kernels import core
+for f in (core.ops, core.grid_key, pk.stats, lambda: core.launch("gemm", [], [1], [], [])):
     e = error(f); assert type(e).__name__ == "BackendError" and "tt_crank" in str(e) and not isinstance(e, pk.Unsupported), repr(e)
 assert "kohakutt" not in sys.modules""",
     "unknown backend name": """
@@ -90,8 +90,7 @@ import types; from p150a_kernels.backends import registry
 os.makedirs(sys.argv[2] + "/m", exist_ok=True); sys.path.insert(0, sys.argv[2] + "/m")
 for n in ("mock_a", "mock_b"): open(f"{sys.argv[2]}/m/{n}.py", "w").write("NAME = __name__\\n")
 registry.KNOWN = {"a": "mock_a", "b": "mock_b"}; os.environ["P150A_KERNELS_BACKEND"] = "b"
-assert registry.backend().NAME == "mock_b" and "mock_a" not in sys.modules and "p150a_kernels.backends.kohakutt" not in sys.modules
-assert type(error(lambda: registry.require("kohakutt"))).__name__ == "BackendError" """,
+assert registry.backend().NAME == "mock_b" and "mock_a" not in sys.modules and "p150a_kernels.backends.kohakutt" not in sys.modules""",
     "a different grid, format or numeric setting makes a new plan": FAKE + """
 from p150a_kernels import core, tune, auto, ops
 bf, f32 = torch.bfloat16, torch.float32

@@ -19,11 +19,14 @@ FACTOR=16 one fused_f16 90 tests/card/card_fused.py 1088
 FACTOR=16 one lokr_add_f16 120 tests/card/card_lokr_add.py 32,1120
 one lokr_sizes 120 tests/card/card_lokr_sizes.py 1088,4160 8,8,768,768 8,8,2048,768 8,8,1728,576 8,8,1024,384t 16,16,384,1024
 one elementwise 180 tests/card/card_elementwise.py
+one tiles 60 tests/card/card_tiles.py
+one rotate 60 tests/card/card_rotate.py
 one residual_rounding 90 tests/card/card_residual_rounding.py
 one scale_bwd 90 tests/card/card_scale_bwd.py
 one situ 90 tests/card/card_situ.py
 one attention 90 tests/card/card_attention.py
 one norm_rotate 90 tests/card/card_norm_rotate.py
+one norm_rotate_dsl 90 tests/card/card_norm_rotate_dsl.py
 one lora 120 tests/card/card_lora.py 1088
 one lora_down 120 tests/card/card_lora_down.py 1088
 one scale 120 tests/card/card_scale.py 1088

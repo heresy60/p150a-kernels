@@ -2,15 +2,16 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for p in ("../../python", "../card")]
+import norm_rotate_dsl as tile
 import torch
 import torch.nn.functional as F
 
 from p150a_kernels.autograd import norm as an
-from p150a_kernels.backends.kohakutt.tiles import norm_rotate as tile
-from p150a_kernels.config import Unsupported
+from p150a_kernels.config import BUDGET, Unsupported
 from p150a_kernels.ops import norm as ops
 from p150a_kernels.reference import norm as ref
+from p150a_kernels.runtime import launch as core
 
 g = torch.Generator().manual_seed(33)
 bad, n = [], 0
@@ -60,7 +61,8 @@ for name, cos, sin in (("interleaved", torch.cat([c, s], -1), torch.cat([-s, s],
         check(name, True)
 
 # The split gives the first cores one group more. No core may need a table row outside what it reads.
-for cores in (1, 7, 110, 120):
+for grid in ((1, 1), (7, 1), (11, 10), (12, 10)):
+    cores = grid[0] * grid[1]
     for lines in (1, 2, 34, 65, 130):
         for heads in (1, 2, 12, 24, 48):
             groups = lines * heads
@@ -68,6 +70,8 @@ for cores in (1, 7, 110, 120):
             base, extra = divmod(groups, used)
             spans = [((i * base + min(i, extra) + base + (i < extra) - 1) // heads) - ((i * base + min(i, extra)) // heads) + 1 for i in range(used)]
             check(f"rows {cores} {lines} {heads}", max(spans) <= room <= lines, (max(spans), room))
+            text = core.ops().explain("norm_rotate", [0, groups, heads, 0, 0x358637BD], *grid, 8 * BUDGET).split()
+            check(f"rows of the C++ plan {cores} {lines} {heads}", int(text[text.index("rows") + 1]) == room, text)
 
 b16 = lambda *t: torch.randn(*t, generator=g).to(torch.bfloat16)
 w = b16(128)

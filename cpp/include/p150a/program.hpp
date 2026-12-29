@@ -48,11 +48,20 @@ namespace p150a {
     }
 
     // One data movement kernel. rv 0 = RISCV_0 (NoC 1), 1 = RISCV_1 (NoC 0).
+    // The compile-time arguments describe where the pages of `tensors` are, one after the other. The kernel reads them with TensorAccessorArgs, the next one from next_compile_time_args_offset().
     tt::tt_metal::KernelDescriptor data_kernel(
         const std::string& file, int rv, const std::vector<tt::tt_metal::CoreRange>& cores,
         const tt::tt_metal::KernelDescriptor::RuntimeArgs& args, const std::vector<uint32_t>& common,
-        const ttnn::Tensor& dram_like, const std::vector<std::pair<std::string, std::string>>& defines = {}
+        const std::vector<ttnn::Tensor>& tensors, const std::vector<std::pair<std::string, std::string>>& defines = {}
     );
+    // For kernels whose tensors are all laid out like this one (interleaved in DRAM).
+    inline tt::tt_metal::KernelDescriptor data_kernel(
+        const std::string& file, int rv, const std::vector<tt::tt_metal::CoreRange>& cores,
+        const tt::tt_metal::KernelDescriptor::RuntimeArgs& args, const std::vector<uint32_t>& common,
+        const ttnn::Tensor& dram_like, const std::vector<std::pair<std::string, std::string>>& defines = {}
+    ) {
+        return data_kernel(file, rv, cores, args, common, std::vector<ttnn::Tensor>{dram_like}, defines);
+    }
     tt::tt_metal::KernelDescriptor compute_kernel(
         const std::string& file, const tt::tt_metal::CoreRangeSet& cores, uint32_t fidelity,
         const std::vector<uint32_t>& common, const std::vector<uint32_t>& unpack_fp32,

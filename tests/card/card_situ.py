@@ -12,6 +12,7 @@ import torch
 from p150a_kernels.autograd import elementwise as ae
 from p150a_kernels.ops import elementwise as ops
 from p150a_kernels.reference import elementwise as ref
+from p150a_kernels.runtime import launch as core
 
 dev, bf = kohakutt.device(0), torch.bfloat16
 gen = torch.Generator().manual_seed(26)
@@ -52,6 +53,10 @@ both("random h and g, every gradient", rnd(*shape, k=20), rnd(*shape, k=4), E)
 for s in [(1, 32, 32), (32, 32), (3, 40, 64), (2, 3, 100, 96), (1, 1120, 8192), (1, 1000, 8192)]:  # rows need not be a multiple of 32
     for k in range(2):  # the second time with new values and new addresses
         both(f"{s} {k}", rnd(*s, k=20), rnd(*s, k=4), rnd(*s, k=1e-3))
+cores = core.grid_key()[0] * core.grid_key()[1]
+for c in (1, 2, 3, 5, 13, 97, cores - 1, cores, cores + 1, 4 * cores + 3):  # around the steps of the core count, in one row and in one column
+    both(f"{c} tiles in a row", rnd(32, 32 * c, k=20), rnd(32, 32 * c, k=4), rnd(32, 32 * c))
+    both(f"{c} rows of tiles", rnd(32 * c, 32, k=20), rnd(32 * c, 32, k=4), rnd(32 * c, 32))
 for args in ((10.0, 4.0), (25.0, 3.0), (16.0, 1.0), (10.1, 3.3), (0.3, 0.7), (1e3, 1e-3)):  # powers of two, short and full mantissas, above and below 1
     both(f"parameters {args}", rnd(1, 512, 1024, k=20), rnd(1, 512, 1024, k=4), rnd(1, 512, 1024), *args)
     both(f"every h and g, parameters {args}", E, E.flip(-1), rnd(*shape), *args)

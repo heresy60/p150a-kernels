@@ -15,6 +15,7 @@ from kohakutt.block_float import block_float_
 
 import p150a_kernels as pk
 from p150a_kernels import addcast, auto, core, lokr as L, lora as LO, retile, rotate
+from p150a_kernels.ops import elementwise as EL, norm as N
 
 dev, g, bf, f32 = kohakutt.device(0), torch.Generator().manual_seed(150), torch.bfloat16, torch.float32
 start, cases = time.time(), {}
@@ -78,6 +79,14 @@ for T in (96, 1088, 4160):  # token counts: small, 512, 1024
             case(f"3 gram {S}->{R} {T}", lambda: [L.token_gram(X, u, m=S, n=R), L.slice_gram(G, L.mix(X, w1), p=8, q=8, r=S) if S == R else None])
             if S >= R:
                 case(f"13 {S}->{R} {T}", lambda: L.fused_backward(G, X, w1, w2t))
+    with torch.no_grad():
+        for half in (2048, 8192):
+            x, d = r(1, T, 2 * half, k=4), r(1, T, half)
+            case(f"situ {half} {T}", lambda: [EL.situ(x), EL.situ(x, 2.7, 0.9), EL.situ_bwd(d, x), EL.situ_bwd(d, x, 2.7, 0.9)], must=False)
+        for heads in (12, 48):
+            x, d, w, cos, sin = r(1, T // 32 * 32, heads * 128, k=3), r(1, T // 32 * 32, heads * 128), r(128), r(T // 32 * 32, 64, dt=f32), r(T // 32 * 32, 64, dt=f32)
+            case(f"norm_rotate {heads} {T}", lambda: [N.norm_rotate(x, w, cos, sin), N.norm_rotate_bwd(d, x, w, cos, sin)], must=False)
+        del x, d, w, cos, sin
 with torch.no_grad():
     a, w = r(64, 64), r(64, 32)
     case("refuses: K 40", lambda: pk.tile_map_gemm(r(64, 40), r(40, 32)), must=False)

@@ -1,4 +1,6 @@
-"""RMS norm of a query or key and its rotary embedding in one device kernel each way (p150a_tiles::norm_rotate, p150a_tiles::norm_rotate_bwd).
+"""The DSL version of norm_rotate, from before its C++ port. Only card_norm_rotate_dsl.py and cpu_norm_rotate.py use it, for comparison. It needs Kohaku-TT.
+
+RMS norm of a query or key and its rotary embedding in one device kernel each way (p150a_tiles::norm_rotate, p150a_tiles::norm_rotate_bwd).
 
 out = R(bf16(x * r * w)) with r = 1 / sqrt(mean(x^2) + eps) over the 128 values of a head, and R(y) = y*cos + S(y)*sin (S swaps the two halves, see rotate.py).
 A head is 4 tiles wide and a tile row of a head needs nothing from any other one, so one core can take it through all the steps. The kernels read tile i and write tile i:
@@ -12,8 +14,7 @@ Every step rounds exactly like the stock one. What decides the bits:
 - the row sum of the backward adds column vectors from the right, then lanes at distance 4, 2, 1
 The stock norm shares a row between several cores when there are fewer rows than cores and then sums in another order, so tiny inputs may differ in the last digit.
 Results below about 1e-34 may differ too: there the stock rotation can round the wrong way."""
-from ... import registry
-from . import retile
+from p150a_kernels.runtime import launch as core
 
 D = 128
 _OPS = {}
@@ -396,7 +397,6 @@ def template(back, ring=3):
 def _op(back):
     if back in _OPS:
         return _OPS[back]
-    registry.require("kohakutt")
     import kohakutt.kernels as kk
     from kohakutt.dsl import metal as km
 
@@ -413,9 +413,9 @@ def _op(back):
 
 
 def norm_rotate(x, weight, cos, sin, eps):
-    x = retile._plain(x)
-    return _op(False)(x, x, retile._plain(weight), cos, sin, eps)
+    x = core.plain(x)
+    return _op(False)(x, x, core.plain(weight), cos, sin, eps)
 
 
 def norm_rotate_bwd(d, x, weight, cos, sin, eps):
-    return _op(True)(retile._plain(x), retile._plain(d), retile._plain(weight), cos, sin, eps)
+    return _op(True)(core.plain(x), core.plain(d), core.plain(weight), cos, sin, eps)

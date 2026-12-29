@@ -1,6 +1,7 @@
 """Attention backward on rings of cores (cpp/ops/attention/attention_ring.cpp). Every ring holds the keys of some heads, and packets of query rows go round it.
 
-Off unless P150A_ATTENTION=ring: then attention.attention_backward uses precise() for every shape that has a plan, and its own steps for the rest."""
+precise() is what attention.attention_backward runs. ordinary() replaces the stock backward of an ordinary layer and only runs where it is called."""
+import math
 import os
 import struct
 from functools import lru_cache
@@ -11,7 +12,6 @@ import torch
 from ..config import BUDGET, FIDELITY, SCALAR, Unsupported
 from ..runtime import launch as core
 
-ON = os.environ.get("P150A_ATTENTION") == "ring"
 HIDDEN = -1e30  # what the kernel adds to the score of a key that may not be looked at
 
 
@@ -149,6 +149,8 @@ def _spec(fidelity, heads, share, length, width, rounds, both, masked, scale, la
 @lru_cache(None)
 def layout_for(heads, share, length, width, both, masked, laps=2, full=True):
     """(rings, rounds) for this size on this card: the best of plans() that fits in L1. heads: K/V heads, width in tiles. Unsupported if there is none."""
+    if length <= 64:
+        raise Unsupported(f"{length} tokens: a ring has at least 3 cores with a tile row of keys each, so it needs 65 tokens or more")
     gx, gy = core.grid_key()
     for C, rounds in plans(-(-length // 32), heads, share, laps == 1, gx, gy):
         rings = default(C, gx, gy)
@@ -187,9 +189,12 @@ def precise(g, q, k, v, scale=None, keys=None, rings=None, rounds=1, both=True, 
     Always HiFi4, whatever the current setting: this mode exists for its accuracy."""
     _check((g, q, k, v), torch.float32, keys)
     level, (heads, length, d), share = FIDELITY[core.fidelity(fidelity, "precise attention")], k.shape, q.shape[0] // k.shape[0]
+    scale = d ** -0.5 if scale is None else scale
+    if not math.isfinite(scale):
+        raise Unsupported("the scale has to be finite")
     if rings is None:
         rings, rounds = layout_for(heads, share, length, d // 32, both, keys is not None, 2, full)
-    spec = _spec(level, heads, share, length, d // 32, rounds, both, keys is not None, d ** -0.5 if scale is None else scale, 2, full, rings, check)
+    spec = _spec(level, heads, share, length, d // 32, rounds, both, keys is not None, scale, 2, full, rings, check)
     return _launch([g, q, k, v], spec, keys, torch.float32 if full else torch.bfloat16)
 
 

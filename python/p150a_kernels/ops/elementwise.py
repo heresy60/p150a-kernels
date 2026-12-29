@@ -1,8 +1,8 @@
 """Element-wise kernels: SiLU backward, residual, attention gate, SwiGLU, modulation. bf16 only. Steps that the stock version runs as several programs run in one program, and every step still rounds as before."""
+import struct
 
 import torch
 
-from ..backends import registry
 from ..config import Unsupported
 from ..runtime import launch as core
 
@@ -102,13 +102,20 @@ def _situ_check(x, up, gate, d=None):
         raise Unsupported("up and gate have to be positive and between 2^-60 and 2^60")  # their reciprocals have to be normal fp32 numbers
 
 
+def _situ(tensors, x, up, gate, shape):
+    """x holds h and g side by side. up and gate go to the kernel as the bits of their fp32 values, as the stock path stores them."""
+    width = x.shape[-1] // 64
+    values = struct.unpack("2I", struct.pack("2f", up, gate))
+    return core.launch("situ", [core.plain(t) for t in tensors], [len(tensors) - 1, core.rows(x.shape) * width, width, *values], [len(shape), *shape], [core.SCALAR[torch.bfloat16]])[0]
+
+
 def situ(x, up=25.0, gate=4.0):
     """(gate tanh(g/gate) sigmoid(g)) * (up tanh(h/up)). h and g are the first and second half of the last axis of x. fp32 inside."""
     _situ_check(x, up, gate)
-    return registry.backend().situ.situ(core.plain(x), float(up), float(gate))
+    return _situ([x], x, up, gate, (*x.shape[:-1], x.shape[-1] // 2))
 
 
 def situ_bwd(d, x, up=25.0, gate=4.0):
     """Derivative of situ for x, both halves in one tensor."""
     _situ_check(x, up, gate, d)
-    return registry.backend().situ.situ_bwd(core.plain(d), core.plain(x), float(up), float(gate))
+    return _situ([x, d], x, up, gate, x.shape)
