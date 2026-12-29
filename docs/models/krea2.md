@@ -32,18 +32,18 @@ Median step on one image, one run each, 2026-12-27, without the attention rings.
 
 | Model | Method | Rank | Resolution | 0.3.2 | 0.4.0 | Change | Peak memory, 0.3.2 | Peak memory, 0.4.0 |
 |---|---|---|---|---:|---:|---:|---:|---:|
-| Krea 2 | LoRA | rank 8 | 512x512 | 1.089 s | 1.035 s | -5.0% | 18.6 GiB | 19.0 GiB |
-| Krea 2 | LoRA | rank 16 | 512x512 | 1.085 s | 1.030 s | -5.1% | 18.6 GiB | 19.0 GiB |
-| Krea 2 | LoRA | rank 32 | 512x512 | 0.981 s | 0.999 s | +1.8% | 18.9 GiB | 18.9 GiB |
-| Krea 2 | LoRA | rank 64 | 512x512 | 1.064 s | 0.940 s | -11.7% | 19.9 GiB | 20.3 GiB |
-| Krea 2 | LoRA | rank 96 | 512x512 | 1.094 s | 0.964 s | -11.8% | 21.3 GiB | 21.7 GiB |
-| Krea 2 | LoRA | rank 128 | 512x512 | 1.118 s | 0.998 s | -10.7% | 22.7 GiB | 23.1 GiB |
-| Krea 2 | LoRA | rank 8 | 1024x1024 | 3.959 s | 3.520 s | -11.1% | 22.1 GiB | 23.1 GiB |
-| Krea 2 | LoRA | rank 16 | 1024x1024 | 3.944 s | 3.524 s | -10.6% | 22.2 GiB | 23.1 GiB |
-| Krea 2 | LoRA | rank 32 | 1024x1024 | 3.501 s | 3.501 s | +0.0% | 23.0 GiB | 23.0 GiB |
-| Krea 2 | LoRA | rank 64 | 1024x1024 | 3.928 s | 3.729 s | -5.1% | 24.0 GiB | 24.4 GiB |
-| Krea 2 | LoRA | rank 96 | 1024x1024 | 4.016 s | 3.685 s | -8.2% | 25.7 GiB | 25.8 GiB |
-| Krea 2 | LoRA | rank 128 | 1024x1024 | 4.045 s | 3.785 s | -6.4% | 27.5 GiB | 27.5 GiB |
+| Krea 2 | LoRA | rank 8 | 512x512 | 1.089 s | 1.035 s | -5.0% | 18.8 GiB | 19.2 GiB |
+| Krea 2 | LoRA | rank 16 | 512x512 | 1.085 s | 1.030 s | -5.1% | 18.8 GiB | 19.2 GiB |
+| Krea 2 | LoRA | rank 32 | 512x512 | 0.981 s | 0.999 s | +1.8% | 19.1 GiB | 19.1 GiB |
+| Krea 2 | LoRA | rank 64 | 512x512 | 1.064 s | 0.940 s | -11.7% | 20.1 GiB | 20.5 GiB |
+| Krea 2 | LoRA | rank 96 | 512x512 | 1.094 s | 0.964 s | -11.8% | 21.5 GiB | 21.9 GiB |
+| Krea 2 | LoRA | rank 128 | 512x512 | 1.118 s | 0.998 s | -10.7% | 22.9 GiB | 23.3 GiB |
+| Krea 2 | LoRA | rank 8 | 1024x1024 | 3.959 s | 3.520 s | -11.1% | 22.2 GiB | 23.4 GiB |
+| Krea 2 | LoRA | rank 16 | 1024x1024 | 3.944 s | 3.524 s | -10.6% | 22.2 GiB | 23.4 GiB |
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 3.501 s | 3.501 s | +0.0% | 23.3 GiB | 23.3 GiB |
+| Krea 2 | LoRA | rank 64 | 1024x1024 | 3.928 s | 3.729 s | -5.1% | 24.1 GiB | 24.7 GiB |
+| Krea 2 | LoRA | rank 96 | 1024x1024 | 4.016 s | 3.685 s | -8.2% | 25.8 GiB | 26.1 GiB |
+| Krea 2 | LoRA | rank 128 | 1024x1024 | 4.045 s | 3.785 s | -6.4% | 27.6 GiB | 27.6 GiB |
 
 We have not trained to the end with a rank other than 32.
 
@@ -53,7 +53,7 @@ Peak during a step. The card has 31.58 GiB.
 
 | Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | With the kernels, longest caption | Free |
 |---|---|---|---|---:|---:|---:|---:|
-| Krea 2 | LoRA | rank 32 | 1024x1024 | 24.15 GiB | 23.31 GiB | 25.74 GiB \* | 5.84 GiB |
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 24.15 GiB | 23.31 GiB | 26.12 GiB | 5.46 GiB |
 | Krea 2 | LoRA | rank 32 | 512x512 | 20.72 GiB | 19.07 GiB | 20.43 GiB \* | 11.15 GiB |
 | Krea 2 | LoKr | factor 8 | 1024x1024 | 26.05 GiB | 24.95 GiB | 27.57 GiB | 4.01 GiB |
 | Krea 2 | LoKr | factor 8 | 512x512 | 24.31 GiB | 22.10 GiB | 23.87 GiB | 7.71 GiB |
@@ -61,7 +61,7 @@ Peak during a step. The card has 31.58 GiB.
 | Krea 2 | LoKr | factor 16 | 512x512 | 22.95 GiB | 20.69 GiB | - | 10.89 GiB |
 | Krea 2 | LoKr | factor 4 | 512x512 | 30.01 GiB | 29.25 GiB | - | 2.33 GiB |
 
-The first two columns are the same image with 64 text tokens. The longest caption of our training images has 96. Free is counted from the highest value of the row. \* Version 0.3.0, not measured again.
+The first two columns are the same image with 64 text tokens. The longest caption of our training images has 96. Free is counted from the highest value of the row. The LoRA value for the longest caption at 1024x1024 was measured on 2026-12-30, in one pass over 26 images. \* Version 0.3.0, not measured again.
 
 ## Accuracy
 
