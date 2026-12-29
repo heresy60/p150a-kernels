@@ -21,6 +21,7 @@ Median time of one training step on one p150a with 110 cores and batch 1, versio
 - **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that we did not train with this version and setting.
 - The multicasts were fixed after these measurements ([Limits](#limits)). We measured six of the settings again, and their step times changed by less than 1%.
 - Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again. Version 0.4.3 changes one of them: a step of Krea 2 with LoKr factor 8 at 1024 takes about 15 ms less than in the table (44 steps with one image, old and new in turns).
+- Version 0.5.0 was compared with 0.4.3 in 20 steps at 1024x1024, both with the rings. MOSS-Image LoRA and Krea 2 LoKr factor 8 gave bit-identical losses and weights. In Krea 2 LoRA the losses differ by up to 0.2%, because one sum is now rounded once instead of twice. We did not measure the step times of the table again.
 - Pauses to cool the card are not counted. With the kernels the card lowers its clock: [clock and power](docs/results.md#clock-and-power).
 
 **Test environment**

@@ -6,7 +6,7 @@ import importlib
 
 from .ops import Unsupported, explain, multi_gemm, reset_stats, stats, sum_gemm, tile_map_gemm  # noqa: F401
 
-__version__ = "0.4.3"
+__version__ = "0.5.0"
 
 SHORT = {"lokr": "autograd.lokr", "lora": "autograd.lora", "retile": "autograd.retile", "addcast": "autograd.addcast",
          "rotate": "autograd.rotate", "core": "runtime.launch", "auto": "runtime.auto", "tune": "runtime.tune", "cases": "selftest"}
