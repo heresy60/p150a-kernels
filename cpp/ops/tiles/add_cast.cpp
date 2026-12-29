@@ -19,6 +19,7 @@ namespace p150a {
             Reader r{spec};
             AddCast p{};
             p.tiles = r.u();
+            r.end();
             p.split = split_units(p.tiles, least, gx * gy);
             p.l1 = batch * depth * (2 * tt::tile_size(small) + tt::tile_size(wide));
             if (p.l1 > budget) fail("no plan fits in L1");
@@ -34,7 +35,7 @@ namespace p150a {
         // Tensors: y, d, output
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const AddCast p = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const AddCast p = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(p, topo.gx, topo.gy);
             check_tensors(t, {{small, p.tiles}, {wide, p.tiles}, {small, p.tiles}});
             const Placed on = place(p.split, topo.gx);

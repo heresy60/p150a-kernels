@@ -1,6 +1,6 @@
 """Values that change with the card generation, and the shared exception. The first file to look at when adding the next generation.
 
-Grid size, worker coordinates and free L1 are not kept here but read from the device. Layouts measured per grid are in configs/hardware/<HARDWARE>/."""
+Grid size and worker coordinates are not kept here but read from the device. Layouts measured per grid are in configs/hardware/<HARDWARE>/."""
 import torch
 
 HARDWARE = "blackhole"  # folder to read under configs/hardware/
@@ -15,7 +15,7 @@ TESTED = {  # the fidelities in which tests/card compares each group of kernels 
     "attention": ("HiFi2", "HiFi3"),
     "precise attention": ("HiFi4",),
 }
-BUDGET = 1343488  # circular buffer budget per core (bytes; still fits with Ethernet dispatch)
+BUDGET = 1343488  # bytes per core for the circular buffers of one program (still fits with Ethernet dispatch). Every plan is made with it, before the program is queued and when it is built
 
 
 class Unsupported(ValueError):

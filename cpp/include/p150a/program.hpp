@@ -13,13 +13,16 @@ namespace p150a {
     using ExplainFn = std::string (*)(const Spec&, uint32_t gx, uint32_t gy, uint32_t budget);
     bool add_op(const std::string& op, BuildFn build, ExplainFn explain);
     std::string kernel_path(const std::string& file);
+    // What set_budget was given. Programs are planned with this and not with what is free in L1 at that moment: the plan is then the one that was checked before the program was queued, and with it the K block and
+    // the values. If less than the plan needs is free when the program is built, it is refused.
+    uint32_t budget();
 
     // Registers a finished program with the backend. bindings/<backend> sets it when the library is loaded.
     using Program = std::function<tt::tt_metal::ProgramDescriptor(const std::vector<ttnn::Tensor>&)>;
     using Registrar = void (*)(const std::string& name, Program program);
     void set_registrar(Registrar r);
 
-    // Reads the configuration; throws when it runs past the end.
+    // Reads the configuration. Throws when it runs past the end, and end() when numbers are left: then the caller and the program do not mean the same fields.
     struct Reader {
         const Spec& v;
         size_t at = 0;
@@ -35,6 +38,11 @@ namespace p150a {
                 fail("configuration value out of range");
             }
             return static_cast<uint32_t>(x);
+        }
+        void end() const {
+            if (at != v.size()) {
+                fail("configuration too long: " + std::to_string(v.size()) + " numbers, " + std::to_string(at) + " read");
+            }
         }
     };
 

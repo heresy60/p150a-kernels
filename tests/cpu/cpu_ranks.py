@@ -78,7 +78,6 @@ def blocks(h, bt, kb):
 def layout(rank, stock, b, only=None):
     """What sum_layout chooses if the stock operations sum in blocks of `stock` tiles and the base product matches at kb 4."""
     auto.CHOICE.clear()
-    calls = []
 
     def product(h, bt, *, out_dtype, kb=0):
         if only and kb not in only:
@@ -91,22 +90,23 @@ def layout(rank, stock, b, only=None):
     F.linear = lambda x, w: blocks(x, w.t(), stock) if x.dtype == f32 else real(x, w)
     x, w, h = torch.randn(1, 64, 96, generator=gen).to(bf), torch.randn(96, 96, generator=gen).to(bf), torch.randn(1, 64, rank, generator=gen)
     try:
-        got = [al.sum_layout(x, lambda: calls.append(1) or h, b, w) for _ in range(3)]
+        got = [al.sum_layout(x, lambda: h, b, w) for _ in range(3)]
     finally:
         F.linear = real
     check(f"rank {rank}: the same answer every time", got[0] == got[1] == got[2], got)
-    return got[0], len(calls)
+    return got[0]
 
 
 for rank in (64, 96, 128):
     for stock in range(1, rank // 32 + 1):
-        kb, _ = layout(rank, stock, torch.zeros(96, rank))
+        kb = layout(rank, stock, torch.zeros(96, rank))
         same = kb is not None and kb[0] == 4 and (kb[1] == stock or rank == 64)
         check(f"rank {rank}, B = 0, stock sums {stock} tiles at a time: finds that order", same, kb)
-kb, _ = layout(128, 4, torch.zeros(96, 128), only=(1,))
+kb = layout(128, 4, torch.zeros(96, 128), only=(1,))
 check("rank 128: no layout if the one with the stock bits does not fit", kb is None, kb)
-kb, calls = layout(32, 1, torch.randn(96, 32, generator=gen))
-check("rank 32: kb of the base product as a plain number, compared on the real values", kb == 4 and calls > 0, (kb, calls))
+for b in (torch.zeros(96, 32), torch.randn(96, 32, generator=gen)):
+    kb = layout(32, 1, b)
+    check("rank 32: kb of the base product as a plain number", kb == 4, kb)
 try:
     layout(8, 1, torch.zeros(96, 8))
     check("rank 8 without whole_tiles is refused", False)

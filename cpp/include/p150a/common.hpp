@@ -1,4 +1,4 @@
-// Shared host code: grid and panels of the open device, free L1, circular buffers. Grid size (110/120) and panel width are read from the device, never kept as constants.
+// Shared host code: grid and panels of the open device, circular buffers. Grid size (110/120) and panel width are read from the device, never kept as constants.
 #pragma once
 
 #include <algorithm>
@@ -61,15 +61,6 @@ namespace p150a {
         std::pair<uint32_t, uint32_t> physical(uint32_t x, uint32_t y) const {
             const auto c = device->worker_core_from_logical_core(tt::tt_metal::CoreCoord(x, y));
             return {static_cast<uint32_t>(c.x), static_cast<uint32_t>(c.y)};
-        }
-
-        // Bytes per core that circular buffers may use (rounded down to 32 KiB). Only up to the lowest live L1 tensor.
-        uint32_t cb_budget() const {
-            const auto& alloc = device->allocator();
-            const uint64_t base = alloc->get_base_allocator_addr(tt::tt_metal::HalMemType::L1);
-            const auto lowest = device->lowest_occupied_compute_l1_address();
-            const uint64_t top = lowest ? *lowest : base + alloc->get_bank_size(tt::tt_metal::BufferType::L1);
-            return top > base ? static_cast<uint32_t>((top - base) / 32768 * 32768) : 0;
         }
     };
 

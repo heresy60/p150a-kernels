@@ -62,6 +62,7 @@ namespace p150a {
                 if (!seen.insert({x, y}).second) fail("a core is in two places of the rings");
                 u.place.emplace_back(x, y);
             }
+            r.end();
             u.rows = ceil_div(u.tiles, u.cores * u.rounds), u.keys = ceil_div(u.tiles, u.cores);
             uint64_t bytes = sizeof(tokens) / sizeof(tokens[0]) * kToken * kTokens;
             for (const auto& b : buffers(u)) bytes += uint64_t(b.tiles) * tt::tile_size(b.format);
@@ -80,7 +81,7 @@ namespace p150a {
         // Tensors: g q k v (fp32, with one lap bf16), with one lap the output (bf16) and lse (fp32, [heads, tokens]) of the forward, the mask (bf16, one row, only if there is one), then dq dk dv (bf16 or fp32)
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Setup u = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Setup u = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(u, topo.gx, topo.gy);
             const uint32_t mask = u.laps == 1 ? 6 : 4, out = mask + u.masked;
             if (t.size() != out + 3) fail("wrong number of tensors");

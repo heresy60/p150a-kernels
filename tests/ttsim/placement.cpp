@@ -1,6 +1,6 @@
 // Where the tensors of a program are stored, on the simulator ttsim. Links the common library and TT-NN only, no Kohaku-TT and no torch: through Kohaku-TT a tensor outside DRAM cannot be made.
 // The device kernels read and write interleaved DRAM pages. With all tensors there, gemm has to give the right values. With any of them in L1 it has to be refused before it runs.
-// Started by run.sh, which sets the simulator.   placement KERNEL-FOLDER
+// Started by run.sh, which sets the simulator.   placement KERNEL-FOLDER BUDGET
 #include <cstdlib>
 #include <iostream>
 
@@ -9,6 +9,7 @@
 #include <tt-metalium/mesh_workload.hpp>
 
 #include "p150a/program.hpp"
+#include "p150a/registry.hpp"
 
 using namespace tt::tt_metal;
 
@@ -21,11 +22,13 @@ namespace {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 || !std::getenv("TT_METAL_SIMULATOR")) {
+    if (argc != 3 || !std::getenv("TT_METAL_SIMULATOR")) {
         std::cerr << "start this with tests/ttsim/run.sh, it must not open a real card" << std::endl;
         return 2;
     }
     p150a::set_kernel_dir(argv[1]);
+    p150a::set_budget(std::stoul(argv[2]));
+    const uint32_t budget = std::stoul(argv[2]);
     p150a::set_registrar([](const std::string&, p150a::Program p) { program = std::move(p); });
     // X [64, 64] @ W [64, 32], all bf16, HiFi2. The numbers are explained at parse() in cpp/ops/gemm/gemm.cpp
     p150a::define("gemm", {1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, -1, 2048, 1, 1, 1, 0, 2, 0, 0, 0, 0, 0, 2048, 2048, 1, 2, 0});
@@ -73,6 +76,44 @@ int main(int argc, char** argv) {
             why = e.what();
         }
         check(std::string(names[i]) + " in L1: refused", why.find("not interleaved in DRAM") != std::string::npos, why);
+    }
+
+    // The plan has to be the one that was checked before the program was queued, whatever is free in L1 when it is built. kb = 0 leaves the K block to the plan, and another one changes the last digits.
+    // X [64, 4096] @ W [4096, 1760] on one core: K blocks of 2 tiles in the room that is checked, 4 with a little more, 1 with 800 KB
+    const p150a::Spec spec{1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 1, -1, 2048, 1, 55, 1, 0, 128, 0, 0, 0, 0, 0, 2048, 2048, 1, 128, 0};
+    const auto make = [&](uint32_t rows, uint32_t columns) { return ttnn::Tensor::from_vector(std::vector<bfloat16>(uint64_t(rows) * columns), bf16(rows, columns, BufferType::DRAM), device.get()); };
+    const std::vector<ttnn::Tensor> wide{make(64, 4096), make(4096, 1760), make(64, 1760)};
+    p150a::define("gemm", spec);
+    const auto built = [&] {
+        p150a::reset_stats();
+        program(wide);
+        const auto text = p150a::stats();
+        const auto at = text.find("\"plan\":\"") + 8;
+        return text.substr(at, text.find('"', at) - at);
+    };
+    const auto planned = [&](uint32_t budget) { return p150a::explain("gemm", spec, grid.x, grid.y, budget); };
+    const auto free = [&] {
+        const auto& alloc = device->allocator();
+        const uint64_t base = alloc->get_base_allocator_addr(HalMemType::L1);
+        const auto lowest = device->lowest_occupied_compute_l1_address();
+        return static_cast<uint32_t>((lowest ? uint64_t(*lowest) : base + alloc->get_bank_size(BufferType::L1)) - base);
+    };
+    std::cout << "free L1 " << free() << ", a plan for that room would be " << planned(free()) << std::endl;
+    check("all of L1 free: the checked plan", built() == planned(budget), built());
+    {
+        // One tensor over all cores that leaves less than the plan needs
+        const uint32_t tiles = grid.x * grid.y * 320;
+        const auto big = ttnn::Tensor::from_vector(std::vector<bfloat16>(tiles * 1024ull), bf16(32, tiles * 32, BufferType::L1), device.get());
+        std::cout << "free L1 " << free() << ", a plan for that room would be " << planned(free()) << std::endl;
+        std::string why = "not refused";
+        p150a::reset_stats();
+        try {
+            program(wide);
+        } catch (const std::invalid_argument& e) {
+            why = e.what();
+        }
+        const auto says = [&](const std::string& part) { return why.find(part) != std::string::npos; };
+        check("a tensor in L1 that leaves too little: refused, not planned again", says("p150a_kernels: gemm") && says(planned(budget)) && says(std::to_string(free()) + " are free") && p150a::stats() == "[]", why);
     }
     std::cout << "checks " << checks << " failed " << failed << std::endl;
     return failed != 0;

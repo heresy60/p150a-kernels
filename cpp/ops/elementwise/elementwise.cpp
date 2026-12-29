@@ -27,6 +27,7 @@ namespace p150a {
             Reader r{spec};
             Each e{};
             e.id = r.u(), e.tiles = r.u(), e.block = r.u(), e.way = r.u(), e.need = r.u(), e.width = r.u();
+            r.end();
             if (e.id >= std::size(patterns) || !e.tiles || e.way > 1) fail("unknown configuration");
             const Pattern& p = patterns[e.id];
             if (!e.need || e.need >> p.outputs) fail("wanted outputs do not match");
@@ -54,7 +55,7 @@ namespace p150a {
 
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Each e = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Each e = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(e, topo.gx, topo.gy);
             const Pattern& p = patterns[e.id];
             const auto bf16 = tt::DataFormat::Float16_b;

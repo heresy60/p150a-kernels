@@ -2,6 +2,8 @@
 
 Common arguments: fidelity (default: the current setting of the stock operations, see runtime.launch.fidelity), kb (K accumulation block; bits only match if it equals the stock one; 0 = the rule of Kohaku-TT, which is the stock one for bf16 X but not for fp32 X),
 plan (bm, bn, nbh, nbw, sh, sw), grid (max columns, rows), one_d (-1 = automatic)."""
+import functools
+
 import torch
 
 from ..config import BUDGET, FIDELITY, SCALAR, Unsupported
@@ -11,8 +13,10 @@ from ..runtime.launch import plain, rows, tiles
 
 
 def _spec(mt, segs, nts, out_dtype, *, fidelity, direct=False, w_nk=False, plan=None, grid=None, one_d=-1):
-    head = [FIDELITY[fidelity], int(direct), int(w_nk), mt, *(plan or (0,) * 6), *(grid or (0, 0)), one_d, core.BYTES[out_dtype]]
-    return head + [len(nts), *nts, len(segs), *(v for s in segs for v in s)]
+    bm, bn, nbh, nbw, sh, sw = plan or (0,) * 6
+    cap_x, cap_y = grid or (0, 0)
+    head = tune.Head(FIDELITY[fidelity], int(direct), int(w_nk), mt, bm=bm, bn=bn, nbh=nbh, nbw=nbw, sh=sh, sw=sw, cap_x=cap_x, cap_y=cap_y, one_d=one_d, out_bytes=core.BYTES[out_dtype])
+    return [*head, len(nts), *nts, len(segs), *(v for s in segs for v in s)]
 
 
 def _seg(kt, widths, xb, wb, *, kb=0, round_fp32=False, map=0, head=(0, 0, 0), table=()):
@@ -79,9 +83,9 @@ def tile_map_gemm(inputs, w_kn, *, mapping="concat", mode="strict", out_dtype=No
     _mode(mode)
     if mode == "auto":
         _same_device([*xs, w_kn])
-        again = lambda **k: tile_map_gemm(xs, w_kn, mapping=mapping, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
+        again = lambda *t, **k: tile_map_gemm(t[:-1], t[-1], mapping=mapping, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
         name = mapping if isinstance(mapping, str) else "perm" + ",".join(map(str, mapping))
-        return auto.call("tile_map_gemm", (name, str(out_dtype), *_sig([*xs, w_kn])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
+        return auto.call("tile_map_gemm", (name, str(out_dtype), *_sig([*xs, w_kn])), functools.partial(again, mode="reference"), again, [*xs, w_kn])
     if mode == "reference":
         return reference.tile_map(xs, w_kn, mapping, out_dtype)
     head, table, kind = (0, 0, 0), (), 0
@@ -129,8 +133,8 @@ def sum_gemm(pairs, *, mode="strict", out_dtype=None, rounds=None, direct=False,
     if mode == "auto":
         flat = [t for p in pairs for t in p]
         _same_device(flat)
-        again = lambda **k: sum_gemm(pairs, out_dtype=out_dtype, rounds=rounds, direct=direct, plan=plan, grid=grid, one_d=one_d, **k)
-        return auto.call("sum_gemm", (direct, str(dtype), *map(str, rounds), *_sig(flat)), lambda: again(mode="reference"), lambda kb: again(kbs=[kb] * len(pairs)))
+        again = lambda *t, **k: sum_gemm(zip(t[::2], t[1::2], strict=True), out_dtype=out_dtype, rounds=rounds, direct=direct, plan=plan, grid=grid, one_d=one_d, **k)
+        return auto.call("sum_gemm", (direct, str(dtype), *map(str, rounds), *_sig(flat)), functools.partial(again, mode="reference"), lambda *t, kb: again(*t, kbs=[kb] * len(pairs)), flat)
     if mode == "reference":
         return reference.sum_of(pairs, rounds, dtype)
     lead, segs, xs, ws, flags = None, [], [], [], set()
@@ -159,8 +163,8 @@ def multi_gemm(x, weights_kn, *, mode="strict", out_dtype=None, fidelity=None, k
     _mode(mode)
     if mode == "auto":
         _same_device([x, *ws])
-        again = lambda **k: multi_gemm(x, ws, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
-        return auto.call("multi_gemm", (str(out_dtype), *_sig([x, *ws])), lambda: again(mode="reference"), lambda kb: again(kb=kb))
+        again = lambda x, *ws, **k: multi_gemm(x, ws, out_dtype=out_dtype, plan=plan, grid=grid, one_d=one_d, **k)
+        return auto.call("multi_gemm", (str(out_dtype), *_sig([x, *ws])), functools.partial(again, mode="reference"), again, [x, *ws])
     if mode == "reference":
         return reference.multi(x, ws, out_dtype)
     lead, dtype = _check([x]), out_dtype or x.dtype

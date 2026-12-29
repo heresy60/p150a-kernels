@@ -39,7 +39,8 @@ for t in [int(v) for v in (sys.argv[1] if len(sys.argv) > 1 else "4160,1088").sp
     for k, r in ((6144, 128), (6144, 64), (6144, 32), (16384, 32)):
         x = (rnd(1, t, k) * (rnd(1, 1, k) * 1.5).exp()).to(bf).to(dev)  # input whose columns differ widely in magnitude
         a, g = (rnd(r, k) * k**-0.5).to(dev), (rnd(1, t, r) * 1e-3).to(dev)
-        zero = grads(Down.apply, x, a, torch.zeros_like(g))  # must pick the right layout even if a call with a zero gradient comes first, as in the first step
+        grads(Down.apply, torch.zeros_like(x), a, torch.zeros_like(g))  # must pick the right layout even if a call with nothing but zeros comes first (the text of an empty caption)
+        zero = grads(Down.apply, x, a, torch.zeros_like(g))  # and one with a zero gradient, as in the first step
         old, new = grads(plain, x, a, g), grads(Down.apply, x, a, g)
         for what, p, q in (("output", old[0], new[0]), ("dX", old[1], new[1]), ("dA", old[2], new[2]), ("dX of a zero gradient", torch.zeros_like(zero[1]), zero[1]), ("dA of a zero gradient", torch.zeros_like(zero[2]), zero[2])):
             n += 1

@@ -26,6 +26,7 @@ namespace p150a {
         std::map<std::string, std::string> names;  // configuration text -> registered name
         std::map<std::string, Run> runs;
         std::string dir;
+        uint32_t bytes_per_core = 0;
         Registrar registrar = nullptr;
         const Op& find(const std::string& op) {
             const auto it = ops().find(op);
@@ -33,6 +34,37 @@ namespace p150a {
                 fail("unknown operation " + op);
             }
             return it->second;
+        }
+        // Circular buffers lie one after the other from the start of the free L1. They may reach up to the lowest live L1 tensor. TT-Metal checks this too, but its message does not say which kernel it was.
+        // Throws instead of planning again: another plan can have another K block and then other last digits.
+        void check_room(const std::string& op, const tt::tt_metal::ProgramDescriptor& desc, const ttnn::Tensor& on, const std::string& plan) {
+            const auto* device = on.device();
+            const auto& alloc = device->allocator();
+            const uint64_t base = alloc->get_base_allocator_addr(tt::tt_metal::HalMemType::L1);
+            const auto lowest = device->lowest_occupied_compute_l1_address();
+            const uint64_t top = lowest ? *lowest : base + alloc->get_bank_size(tt::tt_metal::BufferType::L1);
+            const uint64_t room = top > base ? top - base : 0;
+            uint64_t need = 0;
+            for (const auto& cb : desc.cbs) {
+                need += cb.total_size;
+            }
+            if (need > room) {  // the sum over all cores is only an upper limit, so look at every core
+                std::map<std::pair<size_t, size_t>, uint64_t> cores;
+                for (const auto& cb : desc.cbs) {
+                    for (const auto& range : cb.core_ranges.ranges()) {
+                        for (const auto& core : range) {
+                            cores[{core.x, core.y}] += cb.total_size;
+                        }
+                    }
+                }
+                need = 0;
+                for (const auto& [core, bytes] : cores) {
+                    need = std::max(need, bytes);
+                }
+            }
+            if (need > room) {
+                fail(op + ": the checked plan needs " + std::to_string(need) + " bytes of L1 per core, " + std::to_string(room) + " are free. It is not replaced by another plan, which could give other last digits. Plan: " + plan);
+            }
         }
     }  // namespace
 
@@ -45,6 +77,15 @@ namespace p150a {
     }
     void set_kernel_dir(const std::string& d) {
         dir = d;
+    }
+    void set_budget(uint32_t bytes) {
+        bytes_per_core = bytes;
+    }
+    uint32_t budget() {
+        if (!bytes_per_core) {
+            fail("no budget set");
+        }
+        return bytes_per_core;
     }
     std::string kernel_path(const std::string& file) {
         return dir + "/" + file;
@@ -68,6 +109,7 @@ namespace p150a {
         registrar(name, [=](const std::vector<ttnn::Tensor>& tensors) {
             std::string plan;
             auto desc = build(spec, tensors, plan);
+            check_room(op, desc, tensors.at(0), plan);
             std::lock_guard inner(runs_mutex);
             auto& run = runs[name];
             ++run.calls;

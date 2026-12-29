@@ -56,6 +56,17 @@ direct("lokr_fused: tokens", "lokr_fused", [D, D, F, V], fused(1), (1, 32, 64), 
 H, B, up_bwd = r(1, 64, 32, dt=f32), r(32, 64, dt=f32), lambda m: [1, m, 2, 1, 2048, 4096, 4096, 0, 0]; dH, dB = ((1, 64, 32), f32), ((32, 64), f32)
 start("lora_up_bwd", [D, H, B], up_bwd(2), dH, dB); n += 1
 direct("lora_up_bwd: tokens", "lora_up_bwd", [D, H, B], up_bwd(1), (1, 32, 32), f32, dB); direct("lora_up_bwd: B", "lora_up_bwd", [D, H, r(32, 96, dt=f32)], up_bwd(2), *dH, dB); direct("lora_up_bwd: dH bf16", "lora_up_bwd", [D, H, B], up_bwd(2), (1, 64, 32), bf, dB); direct("lora_up_bwd: dB", "lora_up_bwd", [D, H, B], up_bwd(2), *dH, ((64, 64), f32))
+# A plan that was checked for more L1 than the card has: refused by name with that plan (K block 4), not built with another K block. Then the same product runs again in the usual budget
+BUDGET = core.BUDGET
+wide = r(1, 64, 4096), r(4096, 1888); usual = pk.tile_map_gemm(*wide, grid=(1, 1)).cpu()
+try:
+    core.BUDGET = 1495000; core.ops().set_budget(core.BUDGET); core._FITS.clear(); n += 1
+    try: pk.tile_map_gemm(*wide, grid=(1, 1)).cpu(); why = "not refused"
+    except RuntimeError as e: why = None if all(v in str(e) for v in ("p150a_kernels: gemm", "bytes of L1", " kb 4/128 ")) else str(e).splitlines()[0][:200]
+    if why: bad.append("more than L1"); print("DIFF more than L1", why)
+finally: core.BUDGET = BUDGET; core.ops().set_budget(BUDGET); core._FITS.clear()
+n += 1
+if not torch.equal(pk.tile_map_gemm(*wide, grid=(1, 1)).cpu(), usual): bad.append("after the refusal"); print("DIFF after the refusal")
 t = r(96, 96); y = pk.tile_map_gemm(t[32:, :64], r(64, 32)); n += 1  # sliced views (offset, stride) are accepted and copied
 w2 = r(64, 32); n += 1
 if not torch.equal(pk.tile_map_gemm(t[32:, :64], w2).cpu(), (t[32:, :64].contiguous() @ w2).cpu()): bad.append("view"); print("DIFF view")

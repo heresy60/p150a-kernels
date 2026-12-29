@@ -1,6 +1,8 @@
 """Two ways to add the LoRA up projection to the base output with their backward, the down projection, and both joined into one layer that also returns the summed dX.
 
 For an adapter scale (alpha / rank) other than 1 pass scaled(B, scale) as B. For a rank that is not a multiple of 32 pass whole_tiles(A, 0) and whole_tiles(B, 1)."""
+import functools
+
 import torch
 
 from ..backends import registry
@@ -148,28 +150,23 @@ def summed(x, h, b, weight, kb):
 
 def sum_layout(x, h, b, weight):
     """The kb for summed (SumUp, SumUpDown) that gives the bits of the stock operations, or None if there is none. A new shape is compared once.
-    h: x A^T, or a function that computes it and is called only for a new shape. b: B, padded with whole_tiles if its rank is not a multiple of 32.
+    b: B, padded with whole_tiles if its rank is not a multiple of 32. h: x A^T or a function that computes it, not used any more because the comparison runs on random values (see auto.random_like).
 
-    Up to rank 32 the adapter product has a single K block and the comparison runs on the real values. Above it the order of its fp32 partial sums matters too. That difference is invisible in the bf16 sum, and
-    everything matches while B is zero in the first step, so the adapter product is compared alone, in fp32, on random values of very different size."""
+    Up to rank 32 the adapter product has a single K block. Above it the order of its fp32 partial sums matters too. That difference is invisible in the bf16 sum, so the adapter product is compared alone, in fp32,
+    on random values of very different size."""
     n, r = b.shape
     linear, key = torch.nn.functional.linear, (x.numel() // x.shape[-1], x.shape[-1], n, r, core.tile_bytes(weight.t()), weight.is_contiguous())
     if r % 32:
         raise Unsupported("the rank must be a multiple of 32, see whole_tiles")
+
+    @functools.cache
+    def adapter():
+        gen = torch.Generator().manual_seed(31)
+        wild = lambda *s: (torch.randn(s, generator=gen) * torch.exp2(torch.randint(-12, 1, s, generator=gen))).to(b.dtype).to(b.device)
+        return wild(*x.shape[:-1], r), wild(n, r)
+
+    drawn = functools.cache(lambda: auto.random_like(31, x)[0])
     with torch.no_grad():
-        if r <= 32:
-            value = lambda: h() if callable(h) else h
-            return auto.pick("LoRA sum", key, lambda: add(linear(x, weight), linear(value(), b)), lambda kb: summed(x, value(), b, weight, kb))
-        box = []
-
-        def draw():
-            if not box:
-                gen = torch.Generator().manual_seed(31)
-                wild = lambda *s: (torch.randn(s, generator=gen) * torch.exp2(torch.randint(-12, 1, s, generator=gen))).to(b.dtype).to(b.device)
-                box.extend((wild(*x.shape[:-1], r), wild(n, r)))
-            return box
-
-        whole = r // 32
-        j = auto.pick("LoRA sum, adapter", key, lambda: linear(*draw()), lambda k: tile_map_gemm(draw()[0], draw()[1].t(), out_dtype=b.dtype, kb=k), range(whole, 0, -1))
-        kb = None if j is None else auto.pick("LoRA sum", key, lambda: add(linear(x, weight), linear(*draw())), lambda k: summed(x, *draw(), weight, (k, j)))
-        return None if kb is None else (kb, j)
+        j = 1 if r <= 32 else auto.pick("LoRA sum, adapter", key, lambda: linear(*adapter()), lambda k: tile_map_gemm(adapter()[0], adapter()[1].t(), out_dtype=b.dtype, kb=k), range(r // 32, 0, -1))
+        kb = None if j is None else auto.pick("LoRA sum", key, lambda: add(linear(drawn(), weight), linear(*adapter())), lambda k: summed(drawn(), *adapter(), weight, (k, j)))
+    return kb if kb is None or r <= 32 else (kb, j)

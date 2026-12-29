@@ -18,6 +18,7 @@ namespace p150a {
             Reader r{spec};
             Mix m{};
             m.fidelity = r.u(), m.groups = r.u(), m.p = r.u(), m.q = r.u(), m.kt = r.u(), m.flip = r.u(), m.xb = r.u(), m.ob = r.u();
+            r.end();
             if (!m.groups || !m.kt || !m.p || !m.q || m.p > 16 || m.q > 16) fail("shapes do not match for the mix");
             const auto fits = [&] {
                 return uint64_t(tt::tile_size(kron_format(m.fidelity))) * m.p * m.q + 4096 + 2ull * m.sw * (m.q * m.xb + m.p * m.ob) <= budget;
@@ -37,7 +38,7 @@ namespace p150a {
 
         ProgramDescriptor build_mix(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Mix m = plan_mix(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Mix m = plan_mix(spec, topo.gx, topo.gy, budget());
             plan_text = text(m, topo.gx, topo.gy);
             const uint64_t columns = uint64_t(m.groups) * m.kt;
             check_tensors(t, {{stored_as(m.xb), columns * m.q}, {tt::DataFormat::Float32, 1}, {stored_as(m.ob), columns * m.p}});
@@ -105,6 +106,7 @@ namespace p150a {
             const uint32_t kb = r.u();
             const int64_t layout = r.next();
             c.ab = r.u(), c.bb = r.u();
+            r.end();
             if (!c.m || !c.n || !c.k || !c.k2 || c.kind > 1) fail("shapes do not match for the contraction");
             Contract best{};
             uint64_t cost = UINT64_MAX;
@@ -130,7 +132,7 @@ namespace p150a {
 
         ProgramDescriptor build_contract(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Contract c = plan_contract(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Contract c = plan_contract(spec, topo.gx, topo.gy, budget());
             plan_text = text(c, topo.gx, topo.gy);
             // The configuration does not name the format of the output
             check_tensors(t, {{stored_as(c.ab), uint64_t(c.k) * c.m}, {stored_as(c.bb), uint64_t(c.k) * c.n}, {format_of(t.at(2)), uint64_t(c.m) * c.n}});

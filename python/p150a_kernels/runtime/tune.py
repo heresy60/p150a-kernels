@@ -4,12 +4,52 @@ import glob
 import json
 import os
 import time
+from typing import NamedTuple
 
 from .. import config
 from ..backends import registry
 from . import launch as core
 
 DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "hardware", config.HARDWARE)
+
+
+class Head(NamedTuple):
+    """The first numbers of a GEMM configuration, in the order in which parse() in cpp/ops/gemm/gemm.cpp reads them. _spec in ops/gemm.py builds it.
+    A change here changes the keys of the tuning files. tests/cpu/cpu_config.py then fails until the files have the new keys."""
+    fidelity: int
+    direct: int
+    w_nk: int
+    mt: int
+    bm: int  # bm to sw are the plan, 0 = automatic
+    bn: int
+    nbh: int
+    nbw: int
+    sh: int
+    sw: int
+    cap_x: int
+    cap_y: int
+    one_d: int  # -1 = automatic
+    out_bytes: int
+
+    def planned(self, plan, one_d):
+        bm, bn, nbh, nbw, sh, sw = plan
+        return self._replace(bm=bm, bn=bn, nbh=nbh, nbw=nbw, sh=sh, sw=sw, one_d=one_d)
+
+
+HEAD = len(Head._fields)
+SEGMENT = 9  # numbers of a product before its two lists: map kt kb round heads tt dt x_bytes w_bytes
+
+
+def _split(spec):
+    """Configuration -> Head, the outputs [nt ..], the tile map of the first product, and what follows the products (mix_p mix_q save flip, add)."""
+    at = HEAD + 1 + spec[HEAD]
+    nts, products, first = spec[HEAD + 1:at], spec[at], spec[at + 1]
+    at += 1
+    for _ in range(products):
+        at += SEGMENT
+        at += 1 + spec[at]
+        at += 1 + spec[at]
+    return Head(*spec[:HEAD]), nts, first, spec[at:]
 
 
 def _load():
@@ -29,23 +69,26 @@ OFF = os.environ.get("P150A_TUNED") == "0"
 
 
 def key(spec):
-    s = list(spec)
-    at = _tail(s)
-    if len(s) - at == 5:  # the addend (base output of LoKr) is not tuned separately and uses the plan without it
-        s = s[:-1] if any(s[at:-1]) else s[:at]
-    s[4:10], s[12] = [0] * 6, 0
-    return "%dx%d|" % core.grid_key() + ",".join(map(str, s))
+    head, _, _, tail = _split(spec)
+    rest = list(spec[HEAD:])
+    if len(tail) == 5:  # the addend (base output of LoKr) is not tuned separately and uses the plan without it
+        rest = rest[:-1] if any(tail[:-1]) else rest[:-5]
+    return "%dx%d|" % core.grid_key() + ",".join(map(str, (*head.planned((0,) * 6, 0), *rest)))
 
 
 def _near(k):
     head, tail = k.split("|")
     v = tail.split(",")
-    return head + "|" + ",".join(v[:3] + v[4:]), int(v[3])
+    mt = v.pop(Head._fields.index("mt"))
+    return head + "|" + ",".join(v), int(mt)
 
 
 def apply(spec):
     """Tuned plan for this shape. If there is none, takes the block shape of the nearest entry that differs only in M (tokens) and recounts the blocks."""
-    if OFF or any(spec[4:10]) or spec[12] >= 0:
+    if OFF:
+        return spec
+    head, _, first, tail = _split(spec)
+    if head.bm or head.one_d >= 0:
         return spec
     k = key(spec)
     if k not in CACHE:
@@ -53,50 +96,27 @@ def apply(spec):
         if hit is None:
             near, mt = _near(k)
             same = [(abs(_near(o)[1] - mt), o) for o in TABLE if _near(o)[0] == near]
-            if same and spec[13] and (seg_map(spec) != 1):
+            if same and first != 1:
                 hit = dict(TABLE[min(same)[1]])
                 bm, bn, _, nbw, sh, sw = hit["plan"]
                 gx, gy = map(int, k.split("|")[0].split("x"))
-                gx, gy = min(gx, spec[10] or gx), min(gy, spec[11] or gy)
-                unit = bm if len(spec) > 15 and _mixes(spec) else 1
+                gx, gy = min(gx, head.cap_x or gx), min(gy, head.cap_y or gy)
+                unit = bm if tail and tail[0] else 1
                 share = -(-(mt // unit) // (gx * gy if hit["one_d"] == 1 else gy)) * unit
                 hit["plan"] = [bm, bn, -(-share // bm), nbw, sh, sw]
         CACHE[k] = hit
     hit = CACHE[k]
-    if hit:
-        spec = list(spec)
-        spec[4:10], spec[12] = hit["plan"], hit["one_d"]
-    return spec
+    return [*head.planned(hit["plan"], hit["one_d"]), *spec[HEAD:]] if hit else spec
 
 
 CACHE = {}
 
 
-def seg_map(spec):
-    return spec[16 + spec[14]]
-
-
-def _mixes(spec):
-    at = _tail(spec)
-    return at < len(spec) and spec[at] > 0
-
-
-def _tail(spec):
-    """Position where the list of segments ends."""
-    at = 15 + spec[14]
-    n = spec[at]
-    at += 1
-    for _ in range(n):
-        at += 9
-        at += 1 + spec[at]
-        at += 1 + spec[at]
-    return at
-
-
 def candidates(spec, limit=8):
     gx, gy = core.grid_key()
-    gx, gy = min(gx, spec[10] or gx), min(gy, spec[11] or gy)
-    mt, nt = spec[3], sum(spec[15:15 + spec[14]])
+    head, nts, _, _ = _split(spec)
+    gx, gy = min(gx, head.cap_x or gx), min(gy, head.cap_y or gy)
+    mt, nt = head.mt, sum(nts)
     up = lambda a, b: -(-a // b)  # noqa: E731
     seen = set()
     for one_d in (0, 1):
@@ -129,10 +149,8 @@ def tune(call, spec, budget=config.BUDGET, top=6, save=True):
 
     fits = []
     for one_d, *plan in candidates(spec):
-        s = list(spec)
-        s[4:10], s[12] = plan, one_d
         try:
-            library.explain("gemm", s, *grid, budget)
+            library.explain("gemm", [*_split(spec)[0].planned(plan, one_d), *spec[HEAD:]], *grid, budget)
         except (RuntimeError, ValueError):
             continue
         k = dict(plan=plan, one_d=one_d)

@@ -1,4 +1,4 @@
-// Torch registration: torch.ops.p150a.{launch, explain, stats, reset_stats}. It only passes tensors; the device programs do the computing.
+// Torch registration: torch.ops.p150a.{launch, explain, set_budget, stats, reset_stats}. It only passes tensors; the device programs do the computing.
 #include <dlfcn.h>
 
 #include <ktt/extension/torch.hpp>
@@ -40,6 +40,7 @@ TORCH_LIBRARY(p150a, m) {
     p150a::set_kernel_dir(here() + "/kernels");
     m.def("launch(str op, Tensor[] inputs, int[] spec, int[] sizes, int[] dtypes) -> Tensor[]", &launch);
     m.def("explain(str op, int[] spec, int gx, int gy, int budget) -> str", &explain);
+    m.def("set_budget(int bytes) -> ()", [](int64_t bytes) { p150a::set_budget(bytes); });
     m.def("stats() -> str", [] { return p150a::stats(); });
     m.def("reset_stats() -> ()", [] { p150a::reset_stats(); });
 }

@@ -53,7 +53,7 @@ We could not tell which of the two caused the stops: each change on its own also
 New kernels are written in C++ only: host code in `cpp/ops/<family>/`, device code in its `kernels/` folder. The kernel DSL of Kohaku-TT is not used, because a DSL kernel runs only on that backend. The DSL version of `norm_rotate`, from before its port, stays in `tests/card/norm_rotate_dsl.py` for the comparison in `card_norm_rotate_dsl.py`.
 
 ## Porting to another card
-1. Check the tile sizes and the L1 budget in `config.py`. The grid, the core coordinates and the free L1 are read from the device.
+1. Check the tile sizes and the L1 budget in `config.py`. The grid and the core coordinates are read from the device. The L1 budget is a fixed number: every plan is made with it, so the same shape always gets the same plan and the same values.
 2. Measure plans with `benchmarks/tune_gemm.py` and `tune_lokr.py` and store them in `configs/hardware/<generation>/`. Without a record the automatic plan is used: same values, possibly slower.
 3. LoKr sizes are checked again by themselves on a new card (`autograd/lokr_sizes.py`). Only the entries made by hand for Krea 2 with factor 8 stay in the code (`HAND` there and `kb_for` in `ops/lokr.py`): remove them, and they are checked like the others.
 4. The constants that rank the layouts of the fused LoKr backward (`cpp/ops/lokr/lokr_fused.cpp`) were fitted on this card. They only affect the speed. `benchmarks/sweep_fused.py` shows whether the automatic layout is still the fastest.

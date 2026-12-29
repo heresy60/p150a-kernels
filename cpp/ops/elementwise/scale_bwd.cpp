@@ -18,6 +18,7 @@ namespace p150a {
             Reader r{spec};
             Bwd b{};
             b.rows = r.u(), b.columns = r.u(), b.shift = r.u(), b.step = r.u();
+            r.end();
             if (!b.rows || !b.columns || b.shift > 1) fail("unknown configuration");
             // With so few columns the stock sum cuts each column into pieces for several cores and adds in another order (seen on the card: 48 columns are cut in two, 112 are not)
             if (2 * b.columns <= gx * gy) fail("too few columns: the stock sum adds in another order");
@@ -39,7 +40,7 @@ namespace p150a {
         // Tensors: d, z, a, then the outputs d * a, sum of d * z, (sum of d)
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Bwd b = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Bwd b = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(b, topo.gx, topo.gy);
             const auto bf16 = tt::DataFormat::Float16_b;
             const uint32_t sums = 1 + b.shift;

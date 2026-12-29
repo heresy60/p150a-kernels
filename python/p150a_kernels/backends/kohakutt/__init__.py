@@ -8,6 +8,7 @@ import os
 import torch
 
 from ...autograd import retile, rotate  # noqa: F401  # their old place: training scripts outside this repository still ask the backend for them
+from ...config import BUDGET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # All four are made by tools/build.sh. LIBRARY is the binding and loads COMMON, the library without Kohaku-TT, from the same folder.
@@ -26,6 +27,7 @@ def library():
         import kohakutt.extension
 
         kohakutt.extension.load(LIBRARY)
+        torch.ops.p150a.set_budget(BUDGET)
         _loaded = True
     return torch.ops.p150a
 

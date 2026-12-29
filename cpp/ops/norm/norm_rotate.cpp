@@ -40,6 +40,7 @@ namespace p150a {
             p.backward = backward, p.groups = r.u(), p.heads = r.u();
             const uint32_t weight = r.u();
             p.weight = weight ? wide : small, p.eps = std::bit_cast<float>(r.u());
+            r.end();
             if (backward > 1 || weight > 1 || !p.heads || p.groups % p.heads || !std::isfinite(p.eps)) fail("unknown configuration");
             p.tiles = tile_total(uint64_t{p.groups} * group), p.table_rows = p.groups / p.heads;
             p.split = split_units(p.groups, 1, gx * gy);
@@ -69,7 +70,7 @@ namespace p150a {
         // Tensors: x, weight, cos, sin, output or x, weight, cos, sin, d, output
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const NormRotate p = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const NormRotate p = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(p, topo.gx, topo.gy);
             const Expected whole{small, p.tiles}, table{wide, uint64_t{p.table_rows} * 2};
             std::vector<Expected> expected{whole, {p.weight, 4}, table, table, whole};

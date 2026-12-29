@@ -23,6 +23,7 @@ namespace p150a {
             Situ p{};
             const uint32_t backward = r.u();
             p.backward = backward, p.tiles = r.u(), p.width = r.u(), p.up = std::bit_cast<float>(r.u()), p.gate = std::bit_cast<float>(r.u());
+            r.end();
             for (const float v : {p.up, p.gate}) {
                 if (!(v >= 0x1p-60f && v <= 0x1p60f)) fail("up and gate have to be between 2^-60 and 2^60");  // their reciprocals have to be normal fp32 numbers
             }
@@ -49,7 +50,7 @@ namespace p150a {
         // Tensors: x, output or x, d, output
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Situ p = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Situ p = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(p, topo.gx, topo.gy);
             const Expected half{small, p.tiles}, both{small, uint64_t{p.tiles} * 2};  // x and its gradient hold both halves
             check_tensors(t, p.backward ? std::vector<Expected>{both, half, both} : std::vector<Expected>{both, half});

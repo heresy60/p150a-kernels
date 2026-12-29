@@ -11,4 +11,4 @@ cp $N/root/tt_metal/soc_descriptors/blackhole_140_arch.yaml $S/soc_descriptor.ya
 for d in tt_metal ttnn runtime/hw; do ln -sfn $N/root/$d $S/root/$d; done; ln -sfn ${KOHAKUTT_SFPI:-$HOME/.cache/kohakutt/sfpi} $S/root/runtime/sfpi
 nice g++ -std=c++20 -O1 -w $INC $DEF tests/ttsim/placement.cpp -o build/placement $P/libp150a_kernels.so $N/lib/_ttnncpp.so $N/lib/libtt_metal.so $N/lib/libtt_stl.so -Wl,-rpath,$P:$N/lib -Wl,--allow-shlib-undefined
 export TT_METAL_SIMULATOR=$S/libttsim_bh.so TT_METAL_SLOW_DISPATCH_MODE=1 TT_METAL_RUNTIME_ROOT=$S/root TT_METAL_HOME=$S/root TT_METAL_CACHE=$S/cache TT_METAL_LOGS_PATH=$S TT_LOGGER_LEVEL=${TT_LOGGER_LEVEL:-error}
-unset LD_PRELOAD KTT_DISPATCH; build/placement $P/kernels
+unset LD_PRELOAD KTT_DISPATCH; build/placement $P/kernels $(sed -n "s/^BUDGET = \([0-9]*\).*/\1/p" python/p150a_kernels/config.py)

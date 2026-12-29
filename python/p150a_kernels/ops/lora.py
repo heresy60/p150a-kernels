@@ -1,4 +1,6 @@
 """Backward of the LoRA up projection (reads each dY tile once and returns dH and dB together), and the LoRA down projection (no fp32 copy of the bf16 x)."""
+import functools
+
 import torch
 
 from ..config import Unsupported
@@ -53,18 +55,20 @@ def _down(x, a, wide):
         raise Unsupported("only bf16 x and fp32 A on the card")
     gx, gy = core.grid_key()[:2] if wide else (0, 0)
     spread = wide and core.rows(x.shape) >= gx * gy
-    go = lambda k: gemm.tile_map_gemm(x, a.t(), out_dtype=a.dtype, kb=k, **({"one_d": 1} if spread else {}))
-    kb = auto.pick("lora_down all cores" if spread else "lora_down", (x.numel() // x.shape[-1], *a.shape), lambda: torch.nn.functional.linear(x.to(a.dtype), a), go, _kbs(x.shape[-1]))
+    plain = lambda x, a: torch.nn.functional.linear(x.to(a.dtype), a)
+    ours = lambda x, a, k: gemm.tile_map_gemm(x, a.t(), out_dtype=a.dtype, kb=k, **({"one_d": 1} if spread else {}))
+    drawn = functools.cache(lambda: auto.random_like(28, x, a))
+    kb = auto.pick("lora_down all cores" if spread else "lora_down", (x.numel() // x.shape[-1], *a.shape), lambda: plain(*drawn()), lambda k: ours(*drawn(), k), _kbs(x.shape[-1]))
     if kb is None:
         raise Unsupported("no bit-identical layout")
-    return go, kb
+    return ours, kb
 
 
 def lora_down(x, a, wide=False):
     """F.linear(x.to(fp32), A). x bf16 [.., M, K], A fp32 [r, K] -> fp32 [.., M, r]. Raises Unsupported if no bit-identical layout exists.
     wide: the output is so narrow that the automatic layout uses a single line of cores. With at least as many tile rows as cores, the rows are spread over all cores (for shorter inputs handing out the data costs more)."""
-    go, kb = _down(x, a, wide)
-    return go(kb)
+    ours, kb = _down(x, a, wide)
+    return ours(x, a, kb)
 
 
 def can_lora_down(x, a, wide=False):
@@ -79,18 +83,15 @@ def can_lora_down(x, a, wide=False):
 def lora_down_bwd(g, x, a, need=(True, True)):
     """(dX bf16, dA fp32) of lora_down. The stock version writes dX in fp32 and converts it to bf16, and reads an fp32 copy of x for dA. A side without a matching layout uses the stock operation."""
     flat = lambda t: t.reshape(-1, t.shape[-1])
-    plain = (lambda g: torch.ops.aten.linear_backward(x.to(a.dtype), g, a, [True, False, False])[0].to(x.dtype),
-             lambda g: torch.ops.aten.linear_backward(x.to(a.dtype), g, a, [False, True, False])[1])
-    ours = (lambda g, k: gemm.tile_map_gemm(g, a, out_dtype=x.dtype, kb=k), lambda g, k: gemm.tile_map_gemm(flat(g).t().contiguous(), flat(x), out_dtype=a.dtype, kb=k))
+    plain = (lambda g, x: torch.ops.aten.linear_backward(x.to(a.dtype), g, a, [True, False, False])[0].to(x.dtype),
+             lambda g, x: torch.ops.aten.linear_backward(x.to(a.dtype), g, a, [False, True, False])[1])
+    ours = (lambda g, x, k: gemm.tile_map_gemm(g, a, out_dtype=x.dtype, kb=k), lambda g, x, k: gemm.tile_map_gemm(flat(g).t().contiguous(), flat(x), out_dtype=a.dtype, kb=k))
+    drawn = functools.cache(lambda: auto.random_like(29, g, x))
     out = [None, None]
     for i, name in enumerate(("29 dX", "29 dA")):
         if need[i]:
-            # Compare on random values. B of LoRA starts at zero, so g is all zero in the first step, and with zeros every layout looks right
-            trial = lambda: torch.randn(g.shape, generator=torch.Generator().manual_seed(29)).to(g.dtype).to(g.device)
-            box = []
-            draw = lambda: box[0] if box else (box.append(trial()), box[0])[1]
-            kb = auto.pick(name, (g.numel() // g.shape[-1], *a.shape), lambda: plain[i](draw()), lambda k: ours[i](draw(), k), _kbs(g.shape[-1] if i == 0 else g.numel() // g.shape[-1]))
-            out[i] = plain[i](g) if kb is None else ours[i](g, kb)
+            kb = auto.pick(name, (g.numel() // g.shape[-1], *a.shape), lambda: plain[i](*drawn()), lambda k: ours[i](*drawn(), k), _kbs(g.shape[-1] if i == 0 else g.numel() // g.shape[-1]))
+            out[i] = plain[i](g, x) if kb is None else ours[i](g, x, kb)
     return tuple(out)
 
 
@@ -104,7 +105,7 @@ def lora_dx(g, dh, x, a, weight):
     ours = lambda g, dh, i: gemm.sum_gemm([(g, weight), (dh, side)], out_dtype=x.dtype, rounds=[x.dtype] * 2, kbs=list(tries[i]))
     box = []
 
-    def draw():  # random values for the same reason as in lora_down (dh is all zero in the first step)
+    def draw():  # random values, see auto.random_like (dh is all zero in the first step)
         if not box:
             gen = torch.Generator().manual_seed(30)
             box.extend(torch.randn(t.shape, generator=gen).to(t.dtype).to(t.device) for t in (g, dh))

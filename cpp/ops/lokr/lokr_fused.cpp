@@ -25,6 +25,7 @@ namespace p150a {
             f.fidelity = r.u(), f.t = r.u(), f.p = r.u(), f.q = r.u(), f.rt = r.u(), f.st = r.u(), f.w2t = r.u(), f.gb = r.u(), f.xb = r.u(), f.db = r.u();
             const uint32_t want_gr = r.u(), want_qh = r.u();
             const int64_t supply = r.next();
+            r.end();
             if (!f.t || !f.p || !f.q || !f.rt || !f.st || f.p > 16 || f.q > 16) fail("shapes do not match");
             // The block of R tiles does not change the bits of dX: it is one running sum in R order, carried over from block to block. The separate programs give the same bits if they have at most two blocks
             for (f.kb = std::min(f.rt, 12u); f.rt % f.kb; --f.kb) {}
@@ -84,7 +85,7 @@ namespace p150a {
         // Tensors: G, X, w1, w2, dX, dB
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Fused f = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Fused f = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(f, topo.gx, topo.gy);
             const uint64_t g_tiles = uint64_t(f.t) * f.p * f.rt, x_tiles = uint64_t(f.t) * f.q * f.st, w2_tiles = uint64_t(f.rt) * f.st;
             check_tensors(t, {{stored_as(f.gb), g_tiles}, {stored_as(f.xb), x_tiles}, {tt::DataFormat::Float32, 1}, {tt::DataFormat::Float32, w2_tiles}, {stored_as(f.db), x_tiles}, {tt::DataFormat::Float32, w2_tiles}});

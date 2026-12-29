@@ -90,6 +90,7 @@ namespace p150a {
                 g.add = r.u();
                 if (g.add && (nsplit != 1 || nseg != 1 || g.out_bytes != 2048)) fail("the addition needs exactly one product and one bf16 output");
             }
+            r.end();
             return g;
         }
 
@@ -218,7 +219,7 @@ namespace p150a {
             check_tensors(t, expected);
             const Topology topo(t.at(0));
             // A circular buffer must always be a multiple of the tiles pushed and popped at once (otherwise it overruns at the end)
-            const Plan p = make_plan(g, topo.gx, topo.gy, topo.cb_budget());
+            const Plan p = make_plan(g, topo.gx, topo.gy, budget());
             plan_text = text(g, p, topo.gx, topo.gy);
 
             ProgramDescriptor desc;

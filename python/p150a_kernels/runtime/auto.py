@@ -1,4 +1,4 @@
-"""The auto mode: a new shape is compared bit by bit with the stock version once, on the real input, and the dedicated kernel is used only if some K accumulation block (kb) matches.
+"""The auto mode: a new shape is compared bit by bit with the stock version once, on random values, and the dedicated kernel is used only if some K accumulation block (kb) matches.
 Otherwise that shape keeps using the stock version. Results and reasons are kept in CHOICE, separately for each fidelity."""
 import functools
 
@@ -21,11 +21,29 @@ def scoped(f):
     return run
 
 
-def call(name, shape, reference, candidate):
-    """mode="auto": the dedicated kernel if a bit-identical kb exists, otherwise the stock operations. Shape and format of every output have to match too."""
+def random_like(seed, *tensors):
+    """For each tensor one of the same shape, format and layout with random values, the same ones every time.
+    Layouts are compared on these and not on the first real input. That can be all zero (B of LoRA in the first step, the text of an empty caption), and with zeros every layout looks right.
+    A tensor in block float is a frozen base weight and is returned as it is."""
+    from .launch import storage_format
+
+    gen, out = torch.Generator().manual_seed(seed), []
+    for t in tensors:
+        turned = t.dim() == 2 and not t.is_contiguous() and t.t().is_contiguous()  # a weight read in its stored direction
+        if not storage_format(t).startswith("bfp"):
+            v = torch.randn(t.t().shape if turned else t.shape, generator=gen).to(t.dtype).to(t.device)
+            t = v.t() if turned else v
+        out.append(t)
+    return out
+
+
+def call(name, shape, reference, candidate, tensors=()):
+    """mode="auto": the dedicated kernel if a bit-identical kb exists, otherwise the stock operations. Shape and format of every output have to match too.
+    They are called as reference(*tensors) and candidate(*tensors, kb=..), for the comparison with random values in place of the tensors."""
+    drawn = functools.cache(lambda: random_like(16, *tensors))
     with torch.no_grad():
-        kb = pick(name, shape, reference, candidate, same=check.same)
-    return reference() if kb is None else candidate(kb)
+        kb = pick(name, shape, lambda: reference(*drawn()), lambda kb: candidate(*drawn(), kb=kb), same=check.same)
+    return reference(*tensors) if kb is None else candidate(*tensors, kb=kb)
 
 
 def key_of(name, shape):
@@ -35,7 +53,7 @@ def key_of(name, shape):
 
 
 def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3), same=torch.equal):
-    """reference() -> stock result, candidate(kb) -> dedicated result. Returns the matching kb or None. Each shape is compared only once."""
+    """reference() -> stock result, candidate(kb) -> dedicated result, both on values from random_like. Returns the matching kb or None. Each shape is compared only once."""
     from .launch import Unsupported
 
     key = key_of(name, shape)

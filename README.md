@@ -182,7 +182,7 @@ Inputs a kernel cannot handle are refused with `Unsupported` before anything rea
 A training run gave bit-identical losses and weights with and without the setting, at the same speed. We do not know the cause. Set the variable before `kohakutt` is imported, and check the loss for `inf` during training. `tests/run.sh card` sets it too. The card tests up to version 0.4.2 do not, so their `norm_rotate` can fail once in a while because the stock result it compares with is wrong. Run them with `KTT_NORM_DYNAMIC=0 tests/run.sh card`.
 
 ## Limits
-- Verified on the p150a only. The core grid and the free L1 are read from the device, but the element-wise kernels reproduce the rounding of this card. Run the tests first on any other card.
+- Verified on the p150a only. The core grid is read from the device, but the element-wise kernels reproduce the rounding of this card. Run the tests first on any other card.
 - The default layout uses 110 cores (11 x 10). Tuned plans for 120 cores are included, but the runtime they need is not.
 - Run one program at a time on the card. Stopping a running program with `SIGKILL` can leave the card in need of a reset.
 - **Not measured.** Training to the end in HiFi4 (we ran 5 to 16 steps, with Krea 2 LoKr factor 8 and MOSS-Image LoRA rank 32), training to the end with a LoRA rank other than 32, and the attention rings, the new ranks and the higher fidelities on 120 cores. LoKr was only measured with a full w2.

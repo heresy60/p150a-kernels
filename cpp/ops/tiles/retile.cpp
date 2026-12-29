@@ -23,6 +23,7 @@ namespace p150a {
             Reader r{spec};
             Retile p{};
             p.tiles = r.u(), p.in = format(r.u()), p.out = format(r.u());
+            r.end();
             p.split = split_units(p.tiles, batch, gx * gy);
             p.l1 = batch * depth * (tt::tile_size(p.in) + tt::tile_size(p.out));
             if (p.l1 > budget) fail("no plan fits in L1");
@@ -39,7 +40,7 @@ namespace p150a {
         // Tensors: input, output
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Retile p = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Retile p = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(p, topo.gx, topo.gy);
             check_tensors(t, {{p.in, p.tiles}, {p.out, p.tiles}});
             const Placed on = place(p.split, topo.gx);

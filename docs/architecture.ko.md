@@ -53,7 +53,7 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 새 커널은 C++로만 만든다. 호스트 코드는 `cpp/ops/<계열>/`에, 카드 코드는 그 안의 `kernels/`에 둔다. Kohaku-TT의 커널 DSL은 쓰지 않는다. DSL 커널은 그 백엔드에서만 돌기 때문이다. 옮기기 전 `norm_rotate`의 DSL판은 `card_norm_rotate_dsl.py`의 비교에 쓰려고 `tests/card/norm_rotate_dsl.py`에 둔다.
 
 ## 다른 카드에 붙일 때
-1. `config.py`의 타일 바이트와 L1 한도를 확인한다. 격자, 코어 좌표, 남은 L1은 장치에서 읽는다.
+1. `config.py`의 타일 바이트와 L1 한도를 확인한다. 격자와 코어 좌표는 장치에서 읽는다. L1 한도는 고정된 수다. 배치를 늘 이 값으로 세우므로 같은 모양은 언제나 같은 배치와 같은 값이 된다.
 2. `benchmarks/tune_gemm.py`, `tune_lokr.py`로 배치를 재서 `configs/hardware/<세대>/`에 둔다. 기록이 없으면 자동 배치로 돈다. 값은 같고 느릴 수 있다.
 3. LoKr 크기는 새 카드에서 스스로 다시 확인한다(`autograd/lokr_sizes.py`). 손으로 정한 Krea 2 factor 8 값만 코드에 남아 있다(그 파일의 `HAND`와 `ops/lokr.py`의 `kb_for`). 지우면 다른 크기처럼 확인한다.
 4. LoKr 역전파를 묶은 프로그램의 배치에 순위를 매기는 상수(`cpp/ops/lokr/lokr_fused.cpp`)는 이 카드에서 맞춘 값이다. 속도에만 영향을 준다. 자동 배치가 여전히 가장 빠른지는 `benchmarks/sweep_fused.py`로 본다.

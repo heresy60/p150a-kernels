@@ -24,6 +24,7 @@ namespace p150a {
             u.fidelity = r.u(), u.m = r.u(), u.n = r.u(), u.rt = r.u(), u.gb = r.u(), u.hb = r.u(), u.bb = r.u();
             const uint32_t want = r.u();
             u.nr = r.u();
+            r.end();
             if (!u.m || !u.n || !u.rt || u.rt > 8) fail("shapes do not match (r up to 256)");
             u.share = ceil_div(u.m, gy), u.rows = ceil_div(u.m, u.share), u.pn = ceil_div(u.n, gx), u.cols = ceil_div(u.n, u.pn);
             for (u.depth = 2; u.depth; --u.depth) {
@@ -52,7 +53,7 @@ namespace p150a {
         // Tensors: G, H, B, dH, dB
         ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
             const Topology topo(t.at(0));
-            const Up u = plan(spec, topo.gx, topo.gy, topo.cb_budget());
+            const Up u = plan(spec, topo.gx, topo.gy, budget());
             plan_text = text(u, topo.gx, topo.gy);
             const uint64_t h_tiles = uint64_t(u.m) * u.rt, b_tiles = uint64_t(u.n) * u.rt;
             check_tensors(t, {{stored_as(u.gb), uint64_t(u.m) * u.n}, {stored_as(u.hb), h_tiles}, {stored_as(u.bb), b_tiles}, {tt::DataFormat::Float32, h_tiles}, {tt::DataFormat::Float32, b_tiles}});
