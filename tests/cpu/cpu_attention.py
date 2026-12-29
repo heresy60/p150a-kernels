@@ -42,6 +42,8 @@ for heads, kv, length, d in ((4, 4, 40, 32), (6, 2, 33, 64), (8, 1, 64, 32)):
             for chunk in (None, 1):
                 got = ref.attention_backward(*t, scale=scale, keys=keys, chunk=chunk)
                 check(f"reference {heads} {kv} {length} masked {masked} scale {scale} chunk {chunk}", all(torch.allclose(a, b, rtol=1e-9, atol=1e-11) for a, b in zip(got, want)))
+hidden = torch.zeros(40, dtype=torch.bool)
+check("nothing may be looked at: all gradients are 0", not any(t.any() for t in ref.attention_backward(r(4, 40, 32), r(4, 40, 32), r(2, 40, 32), r(2, 40, 32), keys=hidden)))
 for ahead in (2e4, 1e8):  # hidden keys that every query likes better than all the others, by this much
     d, q, k, v = r(4, 40, 32), r(4, 40, 32), r(2, 40, 32), r(2, 40, 32)
     keys = torch.arange(40) % 5 != 2

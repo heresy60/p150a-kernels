@@ -70,6 +70,12 @@ check("refuses CPU tensors", refuses(lambda: ok.permute(x, order)) and not ol.ca
 p = ok._matrix(order)
 check("the permutation matrix equals index_select", torch.equal((x[0].double() @ p.double()).to(bf), x[0].index_select(-1, order)))
 check("one copy per permutation", ok._matrix(order.clone()) is p and ok._matrix(torch.argsort(order)) is not p)
+moved = order.clone()
+ok._matrix(moved)
+moved.copy_(order.flip(0))
+check("a permutation changed in place gets a new matrix", torch.equal((x[0].double() @ ok._matrix(moved).double()).to(bf), x[0].index_select(-1, moved)))
+with torch.inference_mode():
+    check("a permutation made in inference mode", ok._matrix(order.clone()) is p)
 
 
 def head(f):

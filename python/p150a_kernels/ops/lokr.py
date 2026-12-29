@@ -129,18 +129,21 @@ def _close(key, g, acc, weight, plain, ours):
     return isinstance(auto.CHOICE[key], int)
 
 
-_MATRIX, _OF = {}, WeakIdKeyDictionary()  # content of the permutation -> matrix. All layers use the same permutation, so only one copy is uploaded
+_MATRIX = {}  # content of the permutation -> matrix. All layers use the same permutation, so only one copy is uploaded
+_OF = WeakIdKeyDictionary()  # permutation -> (its version, matrix), so that the content is not read from the card in every call
 
 
 def _matrix(order):
     """The 0/1 matrix P [N, N] bf16 with x @ P == x.index_select(-1, order)."""
-    if order not in _OF:
+    version = None if order.is_inference() else order._version  # a change in place raises it. Tensors made in inference mode have none
+    made = _OF.get(order)
+    if made is None or made[0] != version:
         at = order.cpu()
         key = (str(order.device), *at.tolist())
         if key not in _MATRIX:
             _MATRIX[key] = torch.eye(len(at))[at].t().contiguous().to(torch.bfloat16).to(order.device)
-        _OF[order] = _MATRIX[key]
-    return _OF[order]
+        made = _OF[order] = version, _MATRIX[key]
+    return made[1]
 
 
 def permute(x, order, base=None):

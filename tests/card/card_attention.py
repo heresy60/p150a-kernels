@@ -88,6 +88,8 @@ for heads, length in ((4, 96), (6, 333)):
         h = ops.split_heads(c.to(dev), heads)
         check(f"split_heads {heads} {length} {dtype}", torch.equal(h.cpu(), c.float().unflatten(-1, (heads, D))[0].transpose(0, 1)))
         check(f"join_heads {heads} {length} {dtype}", torch.equal(ops.join_heads(h, dtype).cpu(), c))
+hidden = torch.zeros(96, dtype=torch.bool, device=dev)
+check("nothing may be looked at: all gradients are 0", not any(t.cpu().any() for t in ops.attention_backward(*(x.to(dev) for x in inputs(4, 4, 96)), keys=hidden)))
 if "time" in sys.argv[1:]:
     with kohakutt.numerics(fidelity="HiFi4"):
         for heads, kv, chunk in ((24, 24, 8), (48, 12, 4)):
