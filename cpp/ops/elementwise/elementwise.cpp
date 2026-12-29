@@ -1,6 +1,8 @@
 // silu_bwd, gated_add, gate, swiglu and modulate, with the backward of gate and swiglu: several element-wise steps on bf16 tensors of one shape in one program. Each step rounds as in the stock operations; only the trips of intermediates to DRAM are gone.
 #include "p150a/program.hpp"
+#include "p150a/tiles.hpp"
 
+#include <bit>
 #include <sstream>
 
 namespace p150a {
@@ -57,10 +59,9 @@ namespace p150a {
             const Pattern& p = patterns[e.id];
             const auto bf16 = tt::DataFormat::Float16_b;
             const uint32_t given = p.inputs + p.vectors;
-            for (uint32_t i = 0; i < t.size(); ++i) {
-                if (format_of(t[i]) != bf16) fail("only bf16 is accepted");
-                if (t[i].buffer()->num_pages() != (i >= p.inputs && i < given ? e.width : e.tiles)) fail("tile count differs from the configuration");
-            }
+            std::vector<Expected> expected(given + std::popcount(e.need), {bf16, e.tiles});
+            for (uint32_t i = p.inputs; i < given; ++i) expected[i].tiles = e.width;
+            check_tensors(t, expected);
             std::vector<CoreRange> cores;
             KernelDescriptor::RuntimeArgs dm, cp;
             for (uint32_t i = 0, at = 0; i < e.cores; ++i) {

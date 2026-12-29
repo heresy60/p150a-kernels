@@ -1,5 +1,6 @@
 // Two small programs used by the LoKr backward and the LoRA up backward: mix (left mix) and contract (the product that reduces the long axis).
 #include "p150a/program.hpp"
+#include "p150a/tiles.hpp"
 
 #include <sstream>
 
@@ -38,8 +39,8 @@ namespace p150a {
             const Topology topo(t.at(0));
             const Mix m = plan_mix(spec, topo.gx, topo.gy, topo.cb_budget());
             plan_text = text(m, topo.gx, topo.gy);
-            if (tt::tile_size(format_of(t.at(0))) != m.xb || tt::tile_size(format_of(t.at(2))) != m.ob) fail("input or output format differs from the configuration");
-            if (t.at(1).dtype() != DataType::FLOAT32) fail("w1 must be fp32");
+            const uint64_t columns = uint64_t(m.groups) * m.kt;
+            check_tensors(t, {{stored_as(m.xb), columns * m.q}, {tt::DataFormat::Float32, 1}, {stored_as(m.ob), columns * m.p}});
             ProgramDescriptor desc;
             std::vector<CoreRange> cores;
             KernelDescriptor::RuntimeArgs dm, cp;
@@ -131,7 +132,8 @@ namespace p150a {
             const Topology topo(t.at(0));
             const Contract c = plan_contract(spec, topo.gx, topo.gy, topo.cb_budget());
             plan_text = text(c, topo.gx, topo.gy);
-            if (tt::tile_size(format_of(t.at(0))) != c.ab || tt::tile_size(format_of(t.at(1))) != c.bb) fail("input format differs from the configuration");
+            // The configuration does not name the format of the output
+            check_tensors(t, {{stored_as(c.ab), uint64_t(c.k) * c.m}, {stored_as(c.bb), uint64_t(c.k) * c.n}, {format_of(t.at(2)), uint64_t(c.m) * c.n}});
             ProgramDescriptor desc;
             const auto xy = [&](uint32_t x, uint32_t y) {
                 const auto p = topo.physical(x, y);

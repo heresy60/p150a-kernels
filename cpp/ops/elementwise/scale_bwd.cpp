@@ -1,6 +1,7 @@
 // scale_bwd: backward of h + a * z and a * z + b, where a and b are [1, C] vectors used for every row. In one program: d * a, sum over the rows of d * z, and (for b) sum over the rows of d.
 // The stock sum adds a whole column of tiles on one core from top to bottom, so here one core also takes whole columns and the sums have the same bits.
 #include "p150a/program.hpp"
+#include "p150a/tiles.hpp"
 
 #include <sstream>
 
@@ -42,11 +43,10 @@ namespace p150a {
             plan_text = text(b, topo.gx, topo.gy);
             const auto bf16 = tt::DataFormat::Float16_b;
             const uint32_t sums = 1 + b.shift;
-            if (t.size() != 4 + sums) fail("output count differs from the configuration");
-            for (uint32_t i = 0; i < t.size(); ++i) {
-                if (format_of(t[i]) != bf16) fail("only bf16 is accepted");
-                if (t[i].buffer()->num_pages() != (i == 0 || i == 1 || i == 3 ? b.rows * b.columns : b.columns)) fail("tile count differs from the configuration");
-            }
+            const Expected all_rows{bf16, uint64_t(b.rows) * b.columns}, row{bf16, b.columns};
+            std::vector<Expected> expected{all_rows, all_rows, row, all_rows};
+            expected.resize(4 + sums, row);
+            check_tensors(t, expected);
             std::vector<CoreRange> cores;
             KernelDescriptor::RuntimeArgs dm, cp;
             for (uint32_t i = 0, at = 0; i < b.cores; ++i) {

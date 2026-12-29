@@ -6,6 +6,7 @@ import kohakutt, torch
 import p150a_kernels as pk
 from p150a_kernels import lokr as L, lora as LO
 from p150a_kernels.config import SCALAR
+from p150a_kernels.ops import gemm as G_
 from p150a_kernels.runtime import launch as core
 dev = kohakutt.device(0); bf, f32 = torch.bfloat16, torch.float32; g = torch.Generator().manual_seed(3); bad = []; n = 0
 r = lambda *s, dt=bf: torch.randn(*s, generator=g).to(dt).to(dev)
@@ -22,10 +23,12 @@ refuse("5 N", lambda: LO.lora_up_bwd(r(1, 64, 160), H, B)); refuse("5 leading ax
 for m in ("strict", "auto"):
     refuse(f"16 K {m}", lambda: pk.tile_map_gemm(r(64, 64), r(96, 32), mode=m)); refuse(f"16 repeated map {m}", lambda: pk.tile_map_gemm(r(64, 64), r(64, 32), mapping=[0, 0], mode=m)); refuse(f"CPU tensor {m}", lambda: pk.tile_map_gemm(torch.zeros(64, 64), r(64, 32), mode=m)); refuse(f"1 N {m}", lambda: pk.sum_gemm([(r(64, 64), r(64, 32)), (r(64, 64), r(64, 64))], mode=m)); refuse(f"19 empty list {m}", lambda: pk.multi_gemm(r(64, 64), [], mode=m)); refuse(f"length 0 {m}", lambda: pk.tile_map_gemm(torch.zeros(0, 64).to(dev), r(64, 32), mode=m))
 refuse("unknown mode", lambda: pk.tile_map_gemm(r(64, 64), r(64, 32), mode="fast"))
-def direct(name, op, tensors, spec, shape, dtype=bf):
-    """A program started directly with a configuration that does not fit its tensors. The library refuses it before anything reaches the card; the error comes out when the value is read."""
+def start(op, tensors, spec, *outs):
+    for y in core.launch(op, tensors, spec, [v for shape, _ in outs for v in (len(shape), *shape)], [SCALAR[dtype] for _, dtype in outs]): y.cpu()
+def direct(name, op, tensors, spec, shape, dtype=bf, *more):
+    """A program started directly with a configuration that does not fit its tensors. The library refuses it before anything reaches the card; the error comes out when the value is read. more: (shape, dtype) of further outputs."""
     global n; n += 1
-    try: core.launch(op, tensors, spec, [len(shape), *shape], [SCALAR[dtype]])[0].cpu(); why = "not refused"
+    try: start(op, tensors, spec, (shape, dtype), *more); why = "not refused"
     except RuntimeError as e: why = None if "p150a_kernels:" in str(e) else str(e).splitlines()[0][:120]
     if why: bad.append(name); print("DIFF", name, why)
 up, gate, eps = 0x41C80000, 0x40800000, 0x358637BD; h = r(64, 128)  # 25, 4 and 1e-6 as fp32 bits
@@ -35,6 +38,24 @@ X, W, C = r(1, 64, 256), r(128), r(64, 64, dt=f32); full = [0, 4, 2, 0, eps]
 core.launch("norm_rotate", [X, W, C, C], full, [3, 1, 64, 256], [SCALAR[bf]])[0].cpu(); n += 1  # the right call, from which each of these differs in one thing
 direct("norm_rotate: heads", "norm_rotate", [X, W, C, C], [0, 4, 1, 0, eps], (1, 64, 256)); direct("norm_rotate: format of the weight", "norm_rotate", [X, W, C, C], [0, 4, 2, 1, eps], (1, 64, 256)); direct("norm_rotate: width of a table", "norm_rotate", [X, W, r(32, 128, dt=f32), C], full, (1, 64, 256))
 direct("norm_rotate: width before the padding", "norm_rotate", [r(1, 64, 250), W, C, C], full, (1, 64, 256)); direct("norm_rotate: gradient missing", "norm_rotate", [X, W, C, C], [1, 4, 2, 0, eps], (1, 64, 256)); direct("norm_rotate: gradient too much", "norm_rotate", [X, W, C, C, X], full, (1, 64, 256)); direct("norm_rotate: shape of the output", "norm_rotate", [X, W, C, C], full, (128, 128)); direct("norm_rotate: bf16 table", "norm_rotate", [X, W, r(64, 64), C], full, (1, 64, 256))
+start("elementwise", [h, h], [0, 8, 0, 1, 1, 0], ((64, 128), bf)); n += 1
+direct("elementwise: one tensor more", "elementwise", [h, h, h], [0, 8, 0, 1, 1, 0], (64, 128)); direct("elementwise: tile count", "elementwise", [h, h], [0, 4, 0, 1, 1, 0], (64, 64))
+# The product programs. First the right call, then one that differs in one thing. The configurations are too small for the tensors, never too large, so that a library that does not refuse them stays inside the tensors
+gemm = lambda m, *mix: G_._spec(m, [G_._seg(2, [2], 2048, 2048)], [1], bf, fidelity="HiFi2") + list(mix)
+X, W, F, V = r(64, 64), r(64, 32), r(2, 2, dt=f32), r(32, 32, dt=f32)
+start("gemm", [X, W], gemm(2), ((64, 32), bf)); start("gemm", [X, W, F, r(64, 32)], gemm(2, 2, 2, 1, 0, 1), ((64, 32), bf), ((64, 32), f32)); n += 2
+direct("gemm: rows", "gemm", [X, W], gemm(1), (32, 32)); direct("gemm: weight", "gemm", [X, r(96, 32)], gemm(2), (64, 32)); direct("gemm: output", "gemm", [X, W], gemm(2), (96, 32)); direct("gemm: one tensor more", "gemm", [X, W, W], gemm(2), (64, 32))
+direct("gemm: addend", "gemm", [X, W, F, r(96, 32)], gemm(2, 2, 2, 1, 0, 1), (64, 32), bf, ((64, 32), f32)); direct("gemm: mix factor", "gemm", [X, W, r(32, 64, dt=f32), W], gemm(2, 2, 2, 1, 0, 1), (64, 32), bf, ((64, 32), f32)); direct("gemm: saved product", "gemm", [X, W, F, W], gemm(2, 2, 2, 1, 0, 1), (64, 32), bf, ((96, 32), f32))
+S = r(1, 64, 128); start("mix", [S, F], [1, 2, 2, 2, 2, 0, 2048, 4096], ((2, 64, 64), f32)); n += 1
+direct("mix: groups", "mix", [S, F], [1, 1, 2, 2, 2, 0, 2048, 4096], (1, 64, 64), f32); direct("mix: output", "mix", [S, F], [1, 2, 2, 2, 2, 0, 2048, 4096], (3, 64, 64), f32); direct("mix: factor", "mix", [S, r(64, 32, dt=f32)], [1, 2, 2, 2, 2, 0, 2048, 4096], (2, 64, 64), f32)
+start("contract", [W, W], [1, 0, 1, 1, 2, 1, 0, -1, 2048, 2048], ((32, 32), f32)); n += 1
+direct("contract: tokens", "contract", [W, W], [1, 0, 1, 1, 1, 1, 0, -1, 2048, 2048], (32, 32), f32); direct("contract: second input", "contract", [W, r(96, 32)], [1, 0, 1, 1, 2, 1, 0, -1, 2048, 2048], (32, 32), f32); direct("contract: output", "contract", [W, W], [1, 0, 1, 1, 2, 1, 0, -1, 2048, 2048], (64, 32), f32)
+D, fused = r(1, 64, 64), lambda t: [1, t, 2, 2, 1, 1, 0, 2048, 2048, 2048, 0, 0, -1]; dX, dB = ((1, 64, 64), bf), ((32, 32), f32)
+start("lokr_fused", [D, D, F, V], fused(2), dX, dB); n += 1
+direct("lokr_fused: tokens", "lokr_fused", [D, D, F, V], fused(1), (1, 32, 64), bf, dB); direct("lokr_fused: w2", "lokr_fused", [D, D, F, r(64, 32, dt=f32)], fused(2), *dX, dB); direct("lokr_fused: w1", "lokr_fused", [D, D, r(64, 32, dt=f32), V], fused(2), *dX, dB); direct("lokr_fused: dW2", "lokr_fused", [D, D, F, V], fused(2), *dX, ((64, 32), f32))
+H, B, up_bwd = r(1, 64, 32, dt=f32), r(32, 64, dt=f32), lambda m: [1, m, 2, 1, 2048, 4096, 4096, 0, 0]; dH, dB = ((1, 64, 32), f32), ((32, 64), f32)
+start("lora_up_bwd", [D, H, B], up_bwd(2), dH, dB); n += 1
+direct("lora_up_bwd: tokens", "lora_up_bwd", [D, H, B], up_bwd(1), (1, 32, 32), f32, dB); direct("lora_up_bwd: B", "lora_up_bwd", [D, H, r(32, 96, dt=f32)], up_bwd(2), *dH, dB); direct("lora_up_bwd: dH bf16", "lora_up_bwd", [D, H, B], up_bwd(2), (1, 64, 32), bf, dB); direct("lora_up_bwd: dB", "lora_up_bwd", [D, H, B], up_bwd(2), *dH, ((64, 64), f32))
 t = r(96, 96); y = pk.tile_map_gemm(t[32:, :64], r(64, 32)); n += 1  # sliced views (offset, stride) are accepted and copied
 w2 = r(64, 32); n += 1
 if not torch.equal(pk.tile_map_gemm(t[32:, :64], w2).cpu(), (t[32:, :64].contiguous() @ w2).cpu()): bad.append("view"); print("DIFF view")

@@ -1,5 +1,6 @@
 // lokr_fused: in the LoKr backward, U = A^T G travels through L1 and the NoC and serves both dX = U B and dB = U^T X. A group = gr consecutive rows of the grid.
 #include "p150a/program.hpp"
+#include "p150a/tiles.hpp"
 
 #include <sstream>
 
@@ -85,8 +86,8 @@ namespace p150a {
             const Topology topo(t.at(0));
             const Fused f = plan(spec, topo.gx, topo.gy, topo.cb_budget());
             plan_text = text(f, topo.gx, topo.gy);
-            if (tt::tile_size(format_of(t.at(0))) != f.gb || tt::tile_size(format_of(t.at(1))) != f.xb || tt::tile_size(format_of(t.at(4))) != f.db) fail("input or output format differs from the configuration");
-            if (t.at(2).dtype() != DataType::FLOAT32 || t.at(3).dtype() != DataType::FLOAT32) fail("the factors must be fp32");
+            const uint64_t g_tiles = uint64_t(f.t) * f.p * f.rt, x_tiles = uint64_t(f.t) * f.q * f.st, w2_tiles = uint64_t(f.rt) * f.st;
+            check_tensors(t, {{stored_as(f.gb), g_tiles}, {stored_as(f.xb), x_tiles}, {tt::DataFormat::Float32, 1}, {tt::DataFormat::Float32, w2_tiles}, {stored_as(f.db), x_tiles}, {tt::DataFormat::Float32, w2_tiles}});
             ProgramDescriptor desc;
             const auto xy = [&](uint32_t x, uint32_t y) {
                 const auto p = topo.physical(x, y);

@@ -32,6 +32,11 @@ namespace p150a {
         return static_cast<uint32_t>(tiles);
     }
 
+    tt::DataFormat stored_as(uint32_t tile_bytes) {
+        for (const auto f : {tt::DataFormat::Float16_b, tt::DataFormat::Float32, tt::DataFormat::Bfp8_b}) if (tt::tile_size(f) == tile_bytes) return f;
+        fail("unknown tile size");
+    }
+
     void check_tensors(const std::vector<ttnn::Tensor>& tensors, const std::vector<Expected>& expected) {
         if (tensors.size() != expected.size()) fail("tensor count differs from the configuration");
         for (size_t i = 0; i < tensors.size(); ++i) {

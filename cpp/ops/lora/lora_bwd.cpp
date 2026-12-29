@@ -1,5 +1,6 @@
 // lora_bwd: backward of the LoRA up projection. Reads dY once and computes dH = dY B^T and dB = H^T dY in one program.
 #include "p150a/program.hpp"
+#include "p150a/tiles.hpp"
 
 #include <sstream>
 
@@ -53,8 +54,8 @@ namespace p150a {
             const Topology topo(t.at(0));
             const Up u = plan(spec, topo.gx, topo.gy, topo.cb_budget());
             plan_text = text(u, topo.gx, topo.gy);
-            const uint32_t want[] = {u.gb, u.hb, u.bb};
-            for (int i = 0; i < 3; ++i) if (tt::tile_size(format_of(t.at(i))) != want[i]) fail("input format differs from the configuration");
+            const uint64_t h_tiles = uint64_t(u.m) * u.rt, b_tiles = uint64_t(u.n) * u.rt;
+            check_tensors(t, {{stored_as(u.gb), uint64_t(u.m) * u.n}, {stored_as(u.hb), h_tiles}, {stored_as(u.bb), b_tiles}, {tt::DataFormat::Float32, h_tiles}, {tt::DataFormat::Float32, b_tiles}});
             ProgramDescriptor desc;
             const auto xy = [&](uint32_t x, uint32_t y) {
                 const auto p = topo.physical(x, y);

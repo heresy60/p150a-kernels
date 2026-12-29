@@ -27,6 +27,7 @@ namespace p150a {
         tt::DataFormat format;
         uint64_t tiles;
     };
+    tt::DataFormat stored_as(uint32_t tile_bytes);  // configurations name a format by the bytes of a tile: bf16, fp32 or bfp8
     void check_tensors(const std::vector<ttnn::Tensor>& tensors, const std::vector<Expected>& expected);
     uint32_t tile_total(uint64_t tiles);  // the count itself, refused if it does not fit into 32 bits. For plans, which have no tensors yet
 }  // namespace p150a

@@ -6,6 +6,7 @@
 // Host side of the GEMM engine shared by tile_map_gemm, sum_gemm, multi_gemm and LoKr: configuration checks, plan (grid, blocks, L1), multicast layout, arguments.
 // The planning rules follow Kohaku-TT ktt_gemm/program.cpp (Apache-2.0). Without an explicit kb a bf16 product gets the kb of the stock operation, so the values match too. For fp32 X the stock operation is that of TT-NN, with another kb.
 #include "p150a/program.hpp"
+#include "p150a/tiles.hpp"
 
 #include <array>
 #include <sstream>
@@ -21,7 +22,7 @@ namespace p150a {
         struct Gemm {
             uint32_t fidelity, direct, w_nk, mt, bm, bn, nbh, nbw, sh, sw, cap_x, cap_y;
             int64_t one_d;
-            uint32_t a_bytes, w_bytes, out_bytes;  // 0 = taken from the tensor (filled in at run time)
+            uint32_t out_bytes;
             std::vector<uint32_t> nts;
             std::vector<Segment> segs;
             std::vector<std::pair<uint32_t, uint32_t>> bytes;  // tile bytes of X and W for each segment
@@ -66,7 +67,7 @@ namespace p150a {
                 for (uint32_t i = 0; i < table; ++i) q.table.push_back(r.u());
                 if (q.kt == 0 || g.mt == 0) fail("length 0");
                 if (q.map == 0 && sum != q.kt) fail("the joined widths do not add up to K");
-                if (q.map == 1 && (nsrc != 1 || q.heads * q.dt != q.kt || q.tt == 0 || g.mt % q.tt)) fail("shapes do not match for the head merge");
+                if (q.map == 1 && (nsrc != 1 || sum != q.kt || q.heads * q.dt != q.kt || q.tt == 0 || g.mt % q.tt)) fail("shapes do not match for the head merge");
                 if (q.map == 2) {
                     if (table != q.kt || sum != q.kt) fail("the length of the K table differs from K");
                     std::vector<std::vector<bool>> seen;
@@ -200,19 +201,21 @@ namespace p150a {
             // Tensor order: sources of each segment, W per split of each segment, mix factor, addend, outputs.
             size_t at = 0;
             std::vector<std::vector<const ttnn::Tensor*>> xs(nseg), ws(nseg);
-            for (uint32_t s = 0; s < nseg; ++s) for (size_t i = 0; i < g.segs[s].widths.size(); ++i) xs[s].push_back(&t.at(at++));
-            for (uint32_t s = 0; s < nseg; ++s) for (uint32_t i = 0; i < nsplit; ++i) ws[s].push_back(&t.at(at++));
-            const ttnn::Tensor* mixer = g.mix_p ? &t.at(at++) : nullptr;
-            if (mixer && mixer->dtype() != DataType::FLOAT32) fail("the mix factor must be fp32");
-            const ttnn::Tensor* addend = g.add ? &t.at(at++) : nullptr;
-            if (addend && addend->dtype() != DataType::BFLOAT16) fail("the addend must be bf16");
+            std::vector<Expected> expected;
+            const auto take = [&](tt::DataFormat format, uint64_t rows, uint32_t columns) {
+                if (at == t.size()) fail("tensor count differs from the configuration");
+                expected.push_back({format, rows * columns});
+                return &t.at(at++);
+            };
+            const uint64_t rows = g.rows_out(g.mt);
+            for (uint32_t s = 0; s < nseg; ++s) for (const auto width : g.segs[s].widths) xs[s].push_back(take(stored_as(g.bytes[s].first), g.mt, width));
+            for (uint32_t s = 0; s < nseg; ++s) for (const auto n : g.nts) ws[s].push_back(take(stored_as(g.bytes[s].second), g.segs[s].kt, n));
+            const ttnn::Tensor* mixer = g.mix_p ? take(tt::DataFormat::Float32, 1, 1) : nullptr;
+            const ttnn::Tensor* addend = g.add ? take(tt::DataFormat::Float16_b, rows, nt) : nullptr;
             std::vector<const ttnn::Tensor*> outs;
-            for (uint32_t i = 0; i < nsplit; ++i) outs.push_back(&t.at(at++));
-            const ttnn::Tensor* saved = g.save ? &t.at(at++) : nullptr;
-            for (uint32_t s = 0; s < nseg; ++s) {
-                for (const auto* x : xs[s]) if (tt::tile_size(format_of(*x)) != g.bytes[s].first) fail("X formats differ within a segment");
-                for (const auto* w : ws[s]) if (tt::tile_size(format_of(*w)) != g.bytes[s].second) fail("W formats differ within a segment");
-            }
+            for (const auto n : g.nts) outs.push_back(take(stored_as(g.out_bytes), rows, n));
+            const ttnn::Tensor* saved = g.save ? take(tt::DataFormat::Float32, g.mt, nt) : nullptr;
+            check_tensors(t, expected);
             const Topology topo(t.at(0));
             // A circular buffer must always be a multiple of the tiles pushed and popped at once (otherwise it overruns at the end)
             const Plan p = make_plan(g, topo.gx, topo.gy, topo.cb_budget());
