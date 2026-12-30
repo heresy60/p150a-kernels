@@ -44,7 +44,8 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 - 커널은 특정 백엔드에 묶이지 않는다. Kohaku-TT에 의존하는 코드는 `cpp/bindings/kohakutt/`와 `python/p150a_kernels/backends/kohakutt/`에만 둔다.
 - `tools/build.sh`는 라이브러리 두 개를 만든다. `libp150a_kernels.so`는 공용 C++(`cpp/core/`, `cpp/ops/`)이고 TT-Metal과 TT-NN에만 링크한다. `_ktt_native.so`와 torch에는 링크하지 않는다. `_p150a.so`는 Kohaku-TT 연결부이고 앞의 것을 불러 쓴다. 다른 백엔드를 붙이려면 연결부를 따로 만든다. 연결부는 프로그램을 등록하는 함수를 넘겨주고(`set_registrar`), `retile`은 `plan()`이 준 계획의 `Plan::build`를 직접 등록한다.
 - `cpp/core/`, `cpp/ops/`, `cpp/include/`, `cpp/primitives/`의 코드에 kohaku, ktt, torch가 나오면 `tests/run.sh cpu`가 실패한다. 주석에는 써도 된다.
-- 공용 파이썬 코드는 `registry.backend()`가 준 모듈의 정해진 이름만 쓴다. 목록은 `backends/kohakutt/__init__.py` 맨 위에 있다. 텐서가 카드에 있는지는 `launch.on_card`로 묻는다. 장치 이름이 `tt`인 것은 Kohaku-TT뿐이기 때문이다.
+- 공용 파이썬 코드는 `registry.backend()`가 준 모듈의 정해진 이름만 쓴다. 목록은 `backends/kohakutt/__init__.py` 맨 위에 있고, 빠진 이름이 없는지 `tests/run.sh cpu`가 본다. 텐서가 카드에 있는지는 `launch.on_card`로 묻는다. 장치 이름이 `tt`인 것은 Kohaku-TT뿐이기 때문이다.
+- 커널의 값이 기본 연산과 비트까지 같은지는 백엔드에 묻는다. Kohaku-TT의 답은 `backends/kohakutt/stock.py`에 있다. 기본 연산이 다른 순서로 더해서 `modulate`와 `scale_bwd`를 거절하는 크기, 원소별 식마다의 계산 방법, 손으로 확인한 Krea 2의 LoKr 크기다. 공용 라이브러리는 계산할 수 있는 크기를 모두 받는다. 거절하는 크기에서도 fp64와의 오차는 기본 연산과 같다(`tests/card/card_small.py`).
 - 백엔드는 처음 쓸 때 한 번 정한다(`P150A_KERNELS_BACKEND`, 기본 `kohakutt`). 모르는 이름은 오류고, 다른 백엔드나 CPU로 조용히 넘어가지 않는다.
 - 공용 C++은 TT-Metal과 TT-NN의 형식을 쓴다. 같은 바이너리는 빌드할 때 링크한 TT-NN과만 돈다.
 - bfp8 가중치를 풀지 않고 넘기려고, 이 프로세스 안에서만 kohakutt 함수 하나의 자리를 바꾼다. 검증한 빌드가 아니면 켜지지 않는다.
@@ -67,6 +68,6 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 ## 다른 카드에 붙일 때
 1. `config.py`의 타일 바이트와 L1 한도를 확인한다. 격자와 코어 좌표는 장치에서 읽는다. L1 한도는 고정된 수다. 배치를 늘 이 값으로 세우므로 같은 모양은 언제나 같은 배치와 같은 값이 된다.
 2. `benchmarks/tune_gemm.py`, `tune_lokr.py`로 배치를 재서 `configs/hardware/<세대>/`에 둔다. 기록이 없으면 자동 배치로 돈다. 값은 같고 느릴 수 있다.
-3. LoKr 크기는 새 카드에서 스스로 다시 확인한다(`autograd/lokr_sizes.py`). 손으로 정한 Krea 2 factor 8 값만 코드에 남아 있다(그 파일의 `HAND`와 `ops/lokr.py`의 `kb_for`). 지우면 다른 크기처럼 확인한다.
+3. LoKr 크기는 새 카드에서 스스로 다시 확인한다(`autograd/lokr_sizes.py`). Krea 2 factor 8에 손으로 정한 규칙(`backends/kohakutt/stock.py`)은 확인했던 칩, Kohaku-TT, TT-Metal에서만 쓴다. 다른 곳에서는 이 크기도 다른 크기처럼 확인한다.
 4. LoKr 역전파를 묶은 프로그램의 배치에 순위를 매기는 상수(`cpp/ops/lokr/lokr_fused.cpp`)는 이 카드에서 맞춘 값이다. 속도에만 영향을 준다. 자동 배치가 여전히 가장 빠른지는 `benchmarks/sweep_fused.py`로 본다.
 5. `tests/card/card_elementwise.py`를 먼저 돌린다. 원소별 커널은 이 카드의 반올림에 맞춘 것이다.

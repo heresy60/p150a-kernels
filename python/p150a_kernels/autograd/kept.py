@@ -4,6 +4,7 @@ checkpoint pairs the tensors saved by the first forward and by the recomputation
 saves the same tensors in the same order. The backward calls the same operations as the stock version. The model side chooses what to keep."""
 import torch
 
+from ..backends import registry
 from ..runtime import launch as core
 from .lokr import LoKrLinear, LoKrTile, _args, _select, adds
 from .lora import SumUp, SumUpDown, frozen
@@ -24,7 +25,7 @@ class BaseLinear(torch.autograd.Function):
         if not ctx.needs_input_grad[0]:
             return None, None
         if core.on_card(g):  # exactly the operation the stock autograd calls
-            return torch.ops.aten.linear_backward(x, g, weight, [True, False, False])[0], None
+            return registry.backend().linear_backward(x, g, weight, [True, False, False])[0], None
         return g @ weight, None
 
 

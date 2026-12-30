@@ -30,6 +30,7 @@ one tiles 60 tests/card/card_tiles.py
 one rotate 60 tests/card/card_rotate.py
 one residual_rounding 90 tests/card/card_residual_rounding.py
 one scale_bwd 90 tests/card/card_scale_bwd.py
+one small 60 tests/card/card_small.py
 one situ 90 tests/card/card_situ.py
 one attention 90 tests/card/card_attention.py
 one norm_rotate 90 tests/card/card_norm_rotate.py

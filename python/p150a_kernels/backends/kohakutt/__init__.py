@@ -1,6 +1,8 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: DEVICE_TYPE, library, device, grid, fidelity, numerics, synchronize, storage_format, version, metal_version and build_id."""
+What the shared code uses from a backend: DEVICE_TYPE, library, device, grid, fidelity, numerics, synchronize, storage_format, version, metal_version, build, build_id,
+linear_backward, ELEMENTWISE_WAY, other_bits and lokr_by_hand. The last three are about the stock operations of this backend, see stock.py."""
+import functools
 import hashlib
 import json
 import os
@@ -8,7 +10,10 @@ import os
 import torch
 
 from ...autograd import retile, rotate  # noqa: F401  # their old place: training scripts outside this repository still ask the backend for them
+from ... import config
 from ...config import BUDGET
+from . import stock
+from .stock import ELEMENTWISE_WAY  # noqa: F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # All four are made by tools/build.sh. LIBRARY is the binding and loads COMMON, the library without Kohaku-TT, from the same folder.
@@ -83,6 +88,28 @@ def storage_format(t):
     from kohakutt.block_float import storage_format as fmt
 
     return fmt(t)
+
+
+def linear_backward(x, g, weight, need):
+    """(dX, dW, dB) of F.linear(x, weight) as the stock autograd computes them. need: which of the three, the others are None. PyTorch leaves this operation to the backend, there is none for the CPU."""
+    return torch.ops.aten.linear_backward(x, g, weight, need)
+
+
+def other_bits(op, rows, columns):
+    """Why the kernel op (modulate, scale_bwd) gives other bits than the stock operations for this size in tiles, or None if it gives the same."""
+    return stock.other_bits(op, rows, columns, lambda: (library(), grid())[1])  # the library first: if it is broken that is the error, and not a refusal
+
+
+@functools.cache  # none of the three changes while a process runs
+def _as_checked():
+    return {"version": version(), "tt-metal": metal_version(), "chip": config.HARDWARE} == stock.CHECKED
+
+
+def lokr_by_hand(p, q, s, r, turned, tokens, fidelity):
+    """The plan (fields of autograd/lokr_sizes.Plan) of a LoKr size that was checked by hand with this Kohaku-TT, TT-Metal and chip, or None: then the size is checked like any other."""
+    if (s, r) not in stock.HAND or not _as_checked():  # the size first: it answers most calls
+        return None
+    return stock.lokr_by_hand(p, q, s, r, turned, tokens, fidelity, grid())
 
 
 def version():

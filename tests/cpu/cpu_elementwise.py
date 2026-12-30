@@ -122,6 +122,51 @@ for name, f in (("gated_add vector differs per row", lambda: ops.gated_add(b16(1
         check(f"refuses {name}", False)
     except ops.Unsupported:
         check(f"refuses {name}", True)
+# The size at which a stock operation gives other bits, and the way of each formula, belong to the backend
+from p150a_kernels.backends import registry  # noqa: E402
+from p150a_kernels.backends.kohakutt import stock  # noqa: E402
+
+
+class Other:  # a backend without such sizes and with other ways
+    ELEMENTWISE_WAY = dict.fromkeys(stock.ELEMENTWISE_WAY, 0) | {"modulate": 0, "swiglu": 1}
+    other_bits = staticmethod(lambda op, rows, columns: asked.append((op, rows, columns)))
+
+
+asked, ran, real = [], [], (registry._active, ops.core.launch)
+small = lambda: (b16(1, 64, 96), b16(1, 1, 96))
+try:
+    ops.core.launch = lambda op, tensors, spec, sizes, scalars: ran.append((op, spec)) or [torch.zeros(1)] * len(scalars)
+    registry._active = ("kohakutt", Other)
+    x, v = small()
+    ops.modulate(x, v, v), ops.scale_bwd(x, x, v, True), ops.swiglu(x, x), ops.swiglu(x, x, way=0)
+    check("another backend: small sizes run, with its ways", ran == [("elementwise", [6, 6, 0, 0, 1, 3]), ("scale_bwd", [2, 3, 1, 0]), ("elementwise", [1, 6, 0, 1, 1, 0]), ("elementwise", [1, 6, 0, 0, 1, 0])], ran)
+    check("the backend is asked with the size in tiles", asked == [("modulate", 2, 3), ("scale_bwd", 2, 3)], asked)
+finally:
+    registry._active, ops.core.launch = real
+from p150a_kernels.backends import kohakutt  # noqa: E402
+
+saved_library, saved_grid = kohakutt.library, kohakutt.grid
+try:
+    ops.core.launch = lambda op, tensors, spec, sizes, scalars: ran.append(op) or [torch.zeros(1)] * len(scalars)
+    registry._active = ("kohakutt", kohakutt)
+    kohakutt.library, kohakutt.grid = (lambda: asked.append("library")), (lambda: asked.append("grid") or (11, 10))
+    for op, rows, columns, refused, questions in (("modulate", 1, 511, "small", []), ("modulate", 1, 512, None, []), ("scale_bwd", 7, 73, "small", []), ("scale_bwd", 130, 55, "columns", ["library", "grid"]), ("scale_bwd", 130, 56, None, ["library", "grid"])):
+        x, v = b16(1, rows * 32, columns * 32), b16(1, 1, columns * 32)
+        asked.clear(), ran.clear()
+        why = None
+        try:
+            ops.modulate(x, v, v) if op == "modulate" else ops.scale_bwd(x, x, v)
+        except ops.Unsupported as e:
+            why = str(e)
+        check(f"Kohaku-TT: {op} {rows}x{columns} tiles", (why is None if refused is None else why and refused in why) and ran == ([] if refused else [op if op == "scale_bwd" else "elementwise"]), (why, ran))
+        check(f"Kohaku-TT: {op} {rows}x{columns} tiles asks the card only if it has to, and after the library", asked == questions, asked)
+finally:
+    registry._active, ops.core.launch = real
+    kohakutt.library, kohakutt.grid = saved_library, saved_grid
+want = {("modulate", 1, 511): "small", ("modulate", 1, 512): None, ("modulate", 512, 1): None, ("scale_bwd", 7, 73): "small", ("scale_bwd", 130, 55): "columns", ("scale_bwd", 130, 56): None, ("scale_bwd", 512, 1): "columns"}
+got = {k: stock.other_bits(*k, lambda: (11, 10)) for k in want}
+check("Kohaku-TT: where the stock operations give other bits", all((g is None) if w is None else g and w in g for w, g in zip(want.values(), got.values())), got)
+check("the limit of scale_bwd follows the grid", stock.other_bits("scale_bwd", 130, 60, lambda: (12, 10)) and not stock.other_bits("scale_bwd", 130, 61, lambda: (12, 10)))
 # SiTU: [h | g] in one tensor
 x = torch.cat([r(2, 64, 96) * 40, r(2, 64, 96) * 6], -1)
 x[0, 0, :8] = x[0, 0, 96:104] = torch.tensor([0, -0.0, 4, -4, 25, -25, -6.75, 60], dtype=torch.float64)

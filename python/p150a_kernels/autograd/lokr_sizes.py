@@ -25,7 +25,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from .. import config
 from ..backends import registry
 from ..config import Unsupported
-from ..ops.lokr import fused_backward, kb_for, mix, mm_mix
+from ..ops.lokr import fused_backward, mix, mm_mix
 from ..runtime import launch as core
 from . import retile
 
@@ -49,9 +49,6 @@ PLANS = {}  # key -> Plan
 _forced = [None]
 
 
-HAND = {(768, 768), (768, 192), (768, 2048), (2048, 768)}  # (S, R) of Krea 2 with an 8 x 8 w1, checked by hand on 11x10 and 12x10 in HiFi2
-
-
 def plan(w1, w2t, x):
     """Plan for one layer call. w1 [P, Q], w2t [S, R] (a transposed view if w2 is stored as [R, S]), x [.., T, Q*S]. Raises Unsupported if the stock operations should be used."""
     if _forced[0] is not None:
@@ -66,7 +63,7 @@ def stock_piece(w1, w2, turned, x):
     """Tokens the stock version can take at once for this size (0 = no limit). For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows)."""
     (s, r), t = w2.shape[::-1], x.numel() // x.shape[-1]
     try:
-        if not core.on_card(x) or t % 32 or not _by_hand(w1, s, r, x) and _fidelity(x) in config.TESTED["lokr"]:
+        if not core.on_card(x) or t % 32 or not _by_hand(w1, s, r, turned, t) and core.fidelity() in config.TESTED["lokr"]:
             return _find(w1, (s, r), turned, w2.dtype, x).piece
         _acceptable(w1, s, r, t, w2.dtype, x)
         # The kernels were checked by hand for these sizes (or are not used in this fidelity), the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
@@ -76,12 +73,9 @@ def stock_piece(w1, w2, turned, x):
         return 0
 
 
-def _fidelity(x):
-    return core.fidelity() if core.on_card(x) else "HiFi2"
-
-
-def _by_hand(w1, s, r, x):
-    return tuple(w1.shape) == (8, 8) and (s, r) in HAND and _fidelity(x) == "HiFi2"
+def _by_hand(w1, s, r, turned, t):
+    """The plan of a size that the backend already knows (dict), or None."""
+    return registry.backend().lokr_by_hand(*w1.shape, s, r, turned, t, core.fidelity())
 
 
 def _acceptable(w1, s, r, t, dtype, x):
@@ -90,7 +84,7 @@ def _acceptable(w1, s, r, t, dtype, x):
 
 
 def _key(w1, s, r, turned, t, x):
-    return "%dx%d|%dx%d|%dx%d|%s|%d" % (*core.grid_key(), *w1.shape, r, s, ("sr" if turned else "rs") + ("" if x.dtype == torch.bfloat16 else " fp32 x") + ("" if _fidelity(x) == "HiFi2" else " " + _fidelity(x)), t)
+    return "%dx%d|%dx%d|%dx%d|%s|%d" % (*core.grid_key(), *w1.shape, r, s, ("sr" if turned else "rs") + ("" if x.dtype == torch.bfloat16 else " fp32 x") + ("" if core.fidelity() == "HiFi2" else " " + core.fidelity()), t)
 
 
 def _stored(key, find, what):
@@ -112,11 +106,11 @@ def _stored(key, find, what):
 
 def _find(w1, shape, turned, dtype, x):
     (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
-    if _by_hand(w1, s, r, x):
-        idle = core.on_card(x) and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
-        return Plan(True, kb_for(s, t), kb_for(r, t), s >= r, supply=1 if idle else -1)
     if not core.on_card(x):
         return Plan(True, fused=True)
+    known = _by_hand(w1, s, r, turned, t)
+    if known:
+        return Plan(True, **known)
     _acceptable(w1, s, r, t, dtype, x)
     core.fidelity(kernel="lokr")
     key = _key(w1, s, r, turned, t, x)

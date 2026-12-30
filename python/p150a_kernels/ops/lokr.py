@@ -97,11 +97,6 @@ def fused_backward(g, x, w1, w2t, *, fidelity=None, group_rows=0, half=0, suppli
     return dx, dw.t() if stored_rs else dw
 
 
-def kb_for(k, tokens):
-    """K accumulation block that is bit-identical to the stock TT-NN mm in fp32, for the widths of Krea 2 with factor 8 (checked by hand). None for others: autograd/lokr_sizes.py finds those."""
-    return {768: 12, 192: 3, 2048: 1 if tokens == 32 else 8}.get(k)
-
-
 def gemm_add(g, weight, acc, kb=16):
     """bf16(g @ weight) + acc. Uses the addend of the GEMM engine so that the product is not written to DRAM and read back just to be added.
     With the stock K accumulation block (4 for long products) plus the addition buffers in L1 it would be slower than the stock version, so it uses 16. A few elements can therefore differ in the last digit.

@@ -1,5 +1,5 @@
 // scale_bwd: backward of h + a * z and a * z + b, where a and b are [1, C] vectors used for every row. In one program: d * a, sum over the rows of d * z, and (for b) sum over the rows of d.
-// The stock sum adds a whole column of tiles on one core from top to bottom, so here one core also takes whole columns and the sums have the same bits.
+// One core takes whole columns of tiles and adds them from top to bottom. The stock sum does the same if there are enough columns, and then the bits are the same.
 #include "p150a/program.hpp"
 #include "p150a/tiles.hpp"
 
@@ -20,8 +20,6 @@ namespace p150a {
             b.rows = r.u(), b.columns = r.u(), b.shift = r.u(), b.step = r.u();
             r.end();
             if (!b.rows || !b.columns || b.shift > 1) fail("unknown configuration");
-            // With so few columns the stock sum cuts each column into pieces for several cores and adds in another order (seen on the card: 48 columns are cut in two, 112 are not)
-            if (2 * b.columns <= gx * gy) fail("too few columns: the stock sum adds in another order");
             if (!b.step) b.step = 8;
             b.step = std::min(b.step, b.rows);
             b.cores = std::min(gx * gy, b.columns), b.base = b.columns / b.cores, b.extra = b.columns % b.cores;

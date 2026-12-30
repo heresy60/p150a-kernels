@@ -12,6 +12,7 @@ from torch.nn import functional as F
 
 import p150a_kernels as pk
 from p150a_kernels.autograd import elementwise as ae
+from p150a_kernels.backends import registry
 from p150a_kernels.ops import elementwise as ops
 from p150a_kernels.runtime import stats
 
@@ -136,7 +137,7 @@ for t in (1120, 4160):
         print(f"time {op:10s} (1, {t}, {c}) stock {base:.3f} ms | (way, block) -> ms", {k: round(v, 3) for k, v in now.items()}, flush=True)
 print("fastest way", {f"{op} {t}": v for (op, t), v in best.items()}, flush=True)
 # gradient hookup: compared with the stock autograd
-print("chosen way", {op: ops.WAY[getattr(ops, op.upper())] for op in good}, flush=True)
+print("chosen way", {op: registry.backend().ELEMENTWISE_WAY[op] for op in good}, flush=True)
 u, v, g = (rnd(1, 1120, 16384, k=k).to(dev) for k in (3, 1, 1e-3))
 h, y, z2, g2 = (rnd(1, 1120, 6144, k=k).to(dev) for k in (2, 1, 3, 1e-3))
 a, b = rnd(1, 1, 6144).to(dev), rnd(1, 1, 6144).to(dev)

@@ -62,6 +62,15 @@ for op, specs in RIGHT.items():
                 check(f"{op} {i}: {more:+d} numbers", (got == "accepted") == want, got)
 
 
+for grid in ((11, 10), (12, 10)):  # sizes at which a stock operation gives other bits. The common library calculates them, the backend decides (backends/kohakutt/stock.py)
+    for name, spec in (("scale_bwd with 1 column", [130, 1, 1, 0]), ("scale_bwd with 48 columns", [130, 48, 1, 0]), ("scale_bwd of one tile", [1, 1, 0, 0]), ("modulate of one tile", [6, 1, 0, 1, 1, 1])):
+        try:
+            got = library.explain(spec=spec, op=name.split()[0].replace("modulate", "elementwise"), gx=grid[0], gy=grid[1], budget=core.BUDGET)
+            check(f"{name} on {grid}: accepted", "cores" in got, got)
+        except (RuntimeError, ValueError) as e:
+            check(f"{name} on {grid}: accepted", False, str(e).splitlines()[0])
+
+
 # ---- the tuning files. The functions that made the entries run with the same sizes, on tensors without values
 class Library:
     sent = []

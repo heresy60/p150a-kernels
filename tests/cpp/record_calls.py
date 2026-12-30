@@ -13,6 +13,7 @@ from kohakutt.block_float import block_float_
 
 import p150a_kernels as pk
 from p150a_kernels import addcast, core, lora as LO, lokr as L, rotate
+from p150a_kernels.backends import registry
 from p150a_kernels.config import BUDGET, HARDWARE
 from p150a_kernels.ops import attention_ring as ring, elementwise as EL, norm as N
 from p150a_kernels.ops.retile import retile
@@ -103,6 +104,10 @@ case("gated add", lambda: EL.gated_add(a, s, b))
 case("modulate", lambda: EL.modulate(a, s, t))
 case("without shift", lambda: EL.scale_bwd(a, b, s))
 case("with shift", lambda: EL.scale_bwd(a, b, s, True))
+refuses, registry.backend().other_bits = registry.backend().other_bits, lambda *size: None  # these two sizes run too, but the backend keeps them from the stock operations (backends/kohakutt/stock.py)
+case("small modulate", lambda: EL.modulate(a[:, :64, :96], s[..., :96], t[..., :96]))
+case("few columns", lambda: EL.scale_bwd(a[:, :, :96], b[:, :, :96], s[..., :96], True))
+registry.backend().other_bits = refuses
 X, D = r(1, 64, 256), r(1, 64, 256)
 case("forward", lambda: EL.situ(X))
 case("backward", lambda: EL.situ_bwd(D[..., :128], X))

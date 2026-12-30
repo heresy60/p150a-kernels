@@ -144,6 +144,26 @@ assert "kohakutt" not in sys.modules""",
     "the stored LoKr sizes belong to the installed backend": """
 from p150a_kernels.autograd import lokr_sizes as L
 assert len(L._load(L.SHIPPED, False)) >= 98 and set(L._version(True)) == {"backend", "version", "tt-metal", "chip", "kernels"}, L._version(True)""",
+    "the LoKr rule by hand is only used with the versions it was checked with": """
+from p150a_kernels import config; from p150a_kernels.backends import kohakutt as K
+sys.meta_path.insert(0, Block()); now = {"version": "0.1.0", "tt-metal": "v0.81.1", "chip": "blackhole"}; assert K.stock.CHECKED == now
+def ask(**other):
+    v = now | other; K.version, K.metal_version, config.HARDWARE, K.grid = (lambda: v["version"]), (lambda: v["tt-metal"]), v["chip"], lambda: (11, 10)
+    K._as_checked.cache_clear(); return K.lokr_by_hand(8, 8, 768, 768, False, 4160, "HiFi2")
+assert ask() == {"kb": 12, "kb_back": 12, "fused": True, "supply": 1}, ask()
+for other in ({"version": "0.1.1"}, {"version": "not checked"}, {"tt-metal": "v0.82.0"}, {"chip": "next"}): assert ask(**other) is None, other
+def never(): raise SystemExit("asked although the size is not one of these")
+K.version = K.metal_version = K.grid = never; K._as_checked.cache_clear(); assert K.lokr_by_hand(4, 4, 512, 512, False, 64, "HiFi2") is None""",
+    "the linear backward is the one of the backend": FAKE + """
+from p150a_kernels.autograd import kept; from p150a_kernels import lora
+class On(torch.Tensor): device = property(lambda self: type("D", (), {"type": "tt"})())
+seen = []; Fake.linear_backward = staticmethod(lambda x, g, w, need: seen.append(need) or (torch.ones(2, 32, 64) if need[0] else None, torch.ones(32, 64) if need[1] else None, None)); Fake.storage_format = staticmethod(lambda t: "bf16")
+given = []; answer = Fake.linear_backward; Fake.linear_backward = staticmethod(lambda x, g, w, need: given.append((x, g, w)) or answer(x, g, w, need))
+x, w = torch.randn(2, 32, 64), torch.randn(32, 64); ctx = type("C", (), {"saved_tensors": (x, w), "needs_input_grad": (True, False)})
+g = torch.randn(2, 32, 32); same = lambda got, want: all(torch.equal(a.as_subclass(torch.Tensor), b) and a.dtype == b.dtype for a, b in zip(got, want, strict=True))
+assert torch.equal(kept.BaseLinear.backward(ctx, g.as_subclass(On))[0], torch.ones(2, 32, 64)) and seen == [[True, False, False]] and same(given[0], (x, g, w)), seen
+from p150a_kernels.ops import lora as ol; ol.auto.pick = lambda *a: None
+dx, da = ol.lora_down_bwd(g, x.bfloat16(), w); assert all(same(v, (x.bfloat16().float(), g, w)) for v in given[1:]) and dx.dtype == torch.bfloat16 and da.shape == (32, 64) and seen[1:] == [[True, False, False], [False, True, False]], seen""",
     "a library error is not hidden as Unsupported": FAKE + """
 from p150a_kernels import core
 def broken(): raise RuntimeError("test: broken library")
@@ -153,6 +173,7 @@ class Small(Library):
 Fake.library = staticmethod(lambda: Small()); assert isinstance(error(lambda: core.launch("gemm", [], [1], [], [])), pk.Unsupported)""",
 }
 COPIES = {  # file to leave out -> expected message
+    "extension library missing, asked about a size": ("backends/kohakutt/_p150a.so", "from p150a_kernels.backends import kohakutt as K; e = error(lambda: K.other_bits('scale_bwd', 130, 48))", "_p150a.so"),
     "extension library missing": ("backends/kohakutt/_p150a.so", "from p150a_kernels import core; e = error(core.ops)", "_p150a.so"),
     "common library missing": ("backends/kohakutt/libp150a_kernels.so", "from p150a_kernels import core; e = error(core.ops)", "libp150a_kernels.so"),
     "build record missing": ("backends/kohakutt/_build.json", "from p150a_kernels import core; e = error(core.ops)", "_build.json"),

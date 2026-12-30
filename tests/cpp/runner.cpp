@@ -49,6 +49,22 @@ namespace {
                 exact("lora_up_bwd dB", out[1], mul(turn(h, 256, 32), g, 32, 256, 128));
             }
         }
+        for (const uint32_t c : {32u, 96u}) {   // backward of a * z + b with fewer columns than cores: d * a, and the sums over the rows of d * z and of d
+            const uint32_t T = 128;
+            const Mat d = whole(T * c, 3), z = whole(T * c, 3), a = whole(c, 3);
+            Mat da(T * c), dz(c), all(c);
+            for (uint32_t i = 0; i < T; ++i) for (uint32_t j = 0; j < c; ++j) da[i * c + j] = d[i * c + j] * a[j], dz[j] += d[i * c + j] * z[i * c + j], all[j] += d[i * c + j];
+            for (const uint32_t shift : {1u, 0u}) {   // two device programs
+                std::vector<p150a::TensorInfo> outputs = {{{T, c}, bf}, {{1, c}, bf}};
+                if (shift) outputs.push_back({{1, c}, bf});
+                const auto p = plan_of("scale_bwd", {T / 32, c / 32, shift, 0}, {{{T, c}, bf}, {{T, c}, bf}, {{1, c}, bf}}, outputs);
+                const auto out = run(p, {up(d, {T, c}, false), up(z, {T, c}, false), up(a, {1, c}, false)});
+                const std::string name = "scale_bwd with " + std::to_string(c / 32) + " columns" + (shift ? " " : ", no shift, ");
+                if (!check(name + "number of outputs", out.size() == 2 + shift)) continue;
+                exact(name + "d * a", out[0], da), exact(name + "sum d * z", out[1], dz);
+                if (shift) exact(name + "sum d", out[2], all);
+            }
+        }
         {   // LoKr, backward. P = Q = 2, S = 64, R = 32, 128 tokens
             const uint32_t T = 128, S = 64, R = 32;
             const Mat g = whole(T * 2 * R, 3), x = whole(T * 2 * S, 3), w1 = whole(4, 3), w2 = whole(S * R, 3);

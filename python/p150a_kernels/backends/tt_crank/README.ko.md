@@ -11,6 +11,6 @@
 3. **네 경로를 따로 적는다.** eager 순전파, eager 역전파, 컴파일 순전파, 컴파일 역전파. 연산 등록만으로 컴파일 경로가 이어졌다고 보지 않는다. 그래프가 끊기는지, CPU에서 도는지, 다른 연산으로 풀리는지, 실제로 어떤 장치 프로그램이 돌았는지 본다.
 4. **목표는 같은 호출과 같은 검증 자료를 쓰는 것.** TT-Crank가 자기 연산으로 같은 값을 내면 그것도 하나의 구현으로 비교한다. 지금 커널을 그대로 쓸 수 있는지는 카드에서 확인한 뒤 판단한다.
 
-백엔드 모듈이 내놓아야 하는 것은 `backends/kohakutt/__init__.py` 맨 위에 적혀 있다: `DEVICE_TYPE`(그 백엔드 텐서의 `torch.device` 이름), `library`, `device`, `grid`, `fidelity`, `numerics`, `synchronize`, `storage_format`, `version`, `metal_version`, `build_id`. 만든 뒤 `backends/registry.py`의 `KNOWN`에 이름을 넣는다.
+백엔드 모듈이 내놓아야 하는 것은 `backends/kohakutt/__init__.py` 맨 위에 적혀 있다: `DEVICE_TYPE`(그 백엔드 텐서의 `torch.device` 이름), `library`, `device`, `grid`, `fidelity`, `numerics`, `synchronize`, `storage_format`, `version`, `metal_version`, `build`, `build_id`, `linear_backward`, `ELEMENTWISE_WAY`, `other_bits`, `lokr_by_hand`. 마지막 셋은 그 백엔드의 기본 연산에 관한 것이다(예: `backends/kohakutt/stock.py`). 만든 뒤 `backends/registry.py`의 `KNOWN`에 이름을 넣는다.
 
 참고: [TT-Crank README](https://github.com/tenstorrent/tt-mlir/blob/main/tt-crank/README.md), [tt-mlir PR 9349](https://github.com/tenstorrent/tt-mlir/pull/9349)(eager와 컴파일 경로를 나눠 이은 사례).

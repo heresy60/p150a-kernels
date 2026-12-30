@@ -65,7 +65,7 @@ def linear_backward(x, g, w, mask):  # exists only on the card
 
 
 registry._active = ("kohakutt", Backend)
-torch.ops.aten.linear_backward = linear_backward
+Backend.linear_backward = staticmethod(linear_backward)
 torch.Tensor.device = property(lambda self: Device("cpu"))  # all tensors of this test say that they are on the card
 F.linear = lambda x, w: (x.to(f32) @ w.to(f32).t()).to(x.dtype)
 M = K = 256  # 8 tiles, so blocks of 1, 2, 4 and 8 all differ

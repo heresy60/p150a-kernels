@@ -50,6 +50,23 @@ leak = [f[len(PKG) + 1:] for f in files if "/backends/kohakutt/" not in f and an
 check("only backends/kohakutt has Python that calls kohakutt", not leak, leak)
 leak = [f"{f[len(PKG) + 1:]}:{n.lineno}" for f in files if "/backends/" not in f for n in ast.walk(ast.parse(open(f, encoding="utf-8").read())) if isinstance(n, ast.Constant) and n.value == "tt"]
 check("no common Python names the device type of one backend (launch.on_card asks the backend)", not leak, leak)
+
+
+def asked(tree):
+    """The names that code reads from registry.backend(), directly or through a local name for it."""
+    is_backend = lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "backend" and getattr(n.func.value, "id", "") == "registry"
+    kept = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and is_backend(n.value) for t in n.targets if isinstance(t, ast.Name)}
+    return {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and (is_backend(n.value) or getattr(n.value, "id", None) in kept)}
+
+
+sample = ast.parse("b = registry.backend()\nb.one()\nregistry.backend().two\nc.three")
+check("the search finds the names that are read from the backend", asked(sample) == {"one", "two"}, asked(sample))
+used = {n for f in files if "/backends/" not in f for n in asked(ast.parse(open(f, encoding="utf-8").read()))}
+module = importlib.import_module("p150a_kernels.backends.kohakutt")
+listed = set(re.findall(r"\w+", module.__doc__.split("uses from a backend:")[1].split(".")[0])) - {"and"}
+check("the list of names that a backend has to provide is complete", used == listed and all(hasattr(module, n) for n in used), used ^ listed)
+leak = [f"{f[len(PKG) + 1:]}:{i}" for f in files if "/backends/" not in f for i, line in enumerate(open(f, encoding="utf-8"), 1) if re.search(r"ops\.aten\.linear_backward|ROW_ADD_TILES|\bHAND\b|\bkb_for\b", line)]
+check("values that only fit one backend are not in the common Python", not leak, leak)
 leak = [f[len(PKG) + 1:] for f in files if any(m == "kohakutt.dsl" or m.startswith("kohakutt.dsl.") for _, m in imports(f)) or "kohakutt.dsl" in open(f, encoding="utf-8").read()]
 check("no kernel in the package is written in the kernel DSL of Kohaku-TT", not leak, leak)
 

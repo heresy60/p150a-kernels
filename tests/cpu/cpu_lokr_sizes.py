@@ -12,6 +12,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from p150a_kernels.autograd import lokr_sizes as L
+from p150a_kernels.backends.kohakutt import stock
 from p150a_kernels.config import Unsupported
 
 n, bad, Whole = 0, [], L.Measure
@@ -142,22 +143,19 @@ check("other token count keeps the supply mode", d.fused and d.supply == 1, d)
 d = Fake(match=((2,), (4,))).decide(near)
 check("other token count with other bits: searched again", d.kb == 2, d)
 
-# the table by hand, refusals, and the file
-w1, x = torch.zeros(8, 8), torch.zeros(1, 4160, 8 * 768, dtype=torch.bfloat16)
+# the rule by hand, refusals, and the file
+w1 = torch.zeros(8, 8)
 w = lambda s, r: torch.zeros(r, s).t()
-check("Krea 2 factor 8", L.plan(w1, w(768, 768), x) == L.Plan(True, 12, 12, True) and L.plan(w1, w(768, 192), x) == L.Plan(True, 12, 3, True) and L.plan(w1, w(768, 2048), x) == L.Plan(True, 12, 8, False))
-long, short = (torch.zeros(1, t, 8 * 2048, dtype=torch.bfloat16) for t in (4160, 1088))
-check("Krea 2 factor 8 ff.down", L.plan(w1, w(2048, 768), long) == L.Plan(True, 8, 12, True) and L.plan(w1, w(2048, 768), short) == L.Plan(True, 8, 12, True))
-
+check("a CPU tensor needs no rule", L.plan(w1, w(768, 768), torch.zeros(1, 4160, 8 * 768, dtype=torch.bfloat16)) == L.Plan(True, fused=True))
 
 class Card(torch.Tensor):  # looks like a card tensor
     device = property(lambda self: type("D", (), {"type": "tt"})())
 
 
 L.core.grid_key = lambda: (11, 10)
-L.registry.backend = lambda: type("B", (), {"DEVICE_TYPE": "tt", "synchronize": staticmethod(lambda: None), "version": staticmethod(lambda: VERSION[0]), "metal_version": staticmethod(lambda: METAL[0]), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
+L.registry.backend = lambda: type("B", (), {"DEVICE_TYPE": "tt", "synchronize": staticmethod(lambda: None), "lokr_by_hand": staticmethod(lambda *a: RULE[0](*a)), "version": staticmethod(lambda: VERSION[0]), "metal_version": staticmethod(lambda: METAL[0]), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
 L.registry.name = lambda: NAME[0]
-NAME, VERSION, METAL = ["one"], ["1"], ["v1"]
+NAME, VERSION, METAL, RULE = ["one"], ["1"], ["v1"], [lambda *a: None]
 BUILD, LEVEL, made = ["a"], ["HiFi2"], []
 
 
@@ -196,8 +194,9 @@ check("the key of a HiFi2 result has no fidelity in it", keys() == {"11x10|8x8|1
 LEVEL[0] = "HiFi4"
 L.plan(w1, w(256, 128), card(64))
 check("HiFi4 is checked separately and stored next to HiFi2", made.pop()[2:6] == (256, 128, False, 64) and len(made) == 3 and keys() == {"11x10|8x8|128x256|rs|64", "11x10|8x8|128x256|rs HiFi4|64"}, keys())
+RULE[0] = lambda *a: stock.lokr_by_hand(*a, (11, 10))  # from here on the backend has the rule of Kohaku-TT
 L.plan(w1, w(768, 768), card(64, 6144))
-check("HiFi4: the table by hand is not used", len(made) == 4 and made.pop()[2:4] == (768, 768), made)
+check("HiFi4: the rule by hand is not used", len(made) == 4 and made.pop()[2:4] == (768, 768), made)
 LEVEL[0] = "HiFi3"
 try:
     L.plan(w1, w(256, 128), card(64))
@@ -250,6 +249,17 @@ del os.environ["P150A_LOKR_SIZES"]
 check("not on the card: nothing is tried", L.stock_piece(w1, torch.zeros(768, 768), False, torch.zeros(1, 3936, 6144, dtype=torch.bfloat16)) == 0 and len(made) == count + 2)
 check("part of a tile of tokens: nothing is tried", hand(3930) == 0 and len(made) == count + 2)
 L.Measure = before
+by_hand = lambda s, r, t=4160, turned=False: L.plan(w1, w(s, r).contiguous() if turned else w(s, r), card(t, 8 * s))
+got = [by_hand(768, 768), by_hand(768, 192), by_hand(768, 2048), by_hand(2048, 768), by_hand(2048, 768, 1088), by_hand(768, 2048, 32), by_hand(768, 768, turned=True)]
+P = lambda *a: L.Plan(True, *a)
+check("Krea 2 factor 8", got[:3] == [P(12, 12, True)._replace(supply=1), P(12, 3, True)._replace(supply=1), P(12, 8, False)] and got[5] == P(12, 1, False) and got[6] == P(12, 12, True), got)
+check("Krea 2 factor 8 ff.down", got[3:5] == [P(8, 12, True)] * 2, got[3:5])
+check("idle cores supply on 11x10 only", stock.lokr_by_hand(8, 8, 768, 768, False, 4160, "HiFi2", (12, 10))["supply"] == -1)
+check("the rule by hand is for its sizes only", stock.lokr_by_hand(8, 8, 768, 384, False, 64, "HiFi2", (11, 10)) is None and stock.lokr_by_hand(4, 4, 768, 768, False, 64, "HiFi2", (11, 10)) is None)
+RULE[0] = lambda *a: None
+count = len(made)
+way = by_hand(768, 768, 64)
+check("without a rule the same size is checked like any other", len(made) == count + 1 and made.pop()[2:6] == (768, 768, False, 64) and way.kb == 8, (made[count:], way))
 
 
 class Seen(TorchDispatchMode):

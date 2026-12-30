@@ -3,13 +3,19 @@ import struct
 
 import torch
 
+from ..backends import registry
 from ..config import Unsupported
 from ..runtime import launch as core
 
+PATTERNS = ("silu_bwd", "swiglu", "swiglu_bwd", "gate", "gate_bwd", "gated_add", "modulate")  # in the order of cpp/ops/elementwise/elementwise.cpp
 SILU_BWD, SWIGLU, SWIGLU_BWD, GATE, GATE_BWD, GATED_ADD, MODULATE = range(7)
-# Way per formula. 0 calls the device functions of the stock operations in turn. 1 computes the same values in one SFPU function. Both are bit-identical to the stock version on the card, except way 1 of gated_add; the faster one is listed (tests/card/card_elementwise.py)
-WAY = {SILU_BWD: 1, SWIGLU: 0, SWIGLU_BWD: 1, GATE: 0, GATE_BWD: 0, GATED_ADD: 0, MODULATE: 1}
-ROW_ADD_TILES = 512  # Size from which Kohaku-TT runs [.., T, C] + [1, C] in its own kernel (kMinTiles of ktt_binary). Below it the stock version adds on the FPU and the last digit differs
+
+
+def _same_bits(op, shape):
+    """Raises Unsupported if the stock operations of this backend give other bits for this size. The kernel could calculate it."""
+    why = registry.backend().other_bits(op, core.rows(shape), core.tiles(shape[-1]))
+    if why:
+        raise Unsupported(why)
 
 
 def _run(pattern, tensors, need, way, block, vectors=()):
@@ -23,7 +29,7 @@ def _run(pattern, tensors, need, way, block, vectors=()):
         raise Unsupported("a vector may only have its last dimension")
     width = core.tiles(a.shape[-1])
     tiles, n = core.rows(a.shape) * width, need.bit_count()
-    spec = [pattern, tiles, block, WAY[pattern] if way is None else way, need, width if vectors else 0]
+    spec = [pattern, tiles, block, registry.backend().ELEMENTWISE_WAY[PATTERNS[pattern]] if way is None else way, need, width if vectors else 0]
     return core.launch("elementwise", [core.plain(t) for t in (*tensors, *vectors)], spec, [a.dim(), *a.shape] * n, [core.SCALAR[torch.bfloat16]] * n)
 
 
@@ -71,8 +77,7 @@ def modulate(n, a, b, *, way=None, block=0):
     """a * n + b. a and b are (1, .., 1, C). The caller has already added the 1 of (1 + scale) and passes it as a."""
     if n.dim() < 2 or n.shape[-2] % 32:
         raise Unsupported("rows are not a multiple of 32")  # adding b makes the unused rows of a tile non-zero
-    if core.rows(n.shape) * core.tiles(n.shape[-1]) < ROW_ADD_TILES:
-        raise Unsupported("for small tensors the stock version uses a different addition")
+    _same_bits("modulate", n.shape)
     return _run(MODULATE, [n], 1, way, block, [a, b])[0]
 
 
@@ -84,10 +89,8 @@ def scale_bwd(d, z, a, shift=False, *, step=0):
         raise Unsupported("d and z of one shape and a vector with only its last dimension")
     if d.shape[-2] % 32 or any(v != 1 for v in d.shape[:-2]):
         raise Unsupported("one matrix whose rows are a multiple of 32")
-    rows, columns = core.rows(d.shape), core.tiles(d.shape[-1])
-    if rows * columns < ROW_ADD_TILES:
-        raise Unsupported("for small tensors the stock version uses a different product")
-    n = 1 + shift
+    _same_bits("scale_bwd", d.shape)
+    rows, columns, n = core.rows(d.shape), core.tiles(d.shape[-1]), 1 + shift
     return core.launch("scale_bwd", [core.plain(t) for t in (d, z, a)], [rows, columns, int(shift), step], [d.dim(), *d.shape] + [a.dim(), *a.shape] * n, [core.SCALAR[torch.bfloat16]] * (1 + n))
 
 

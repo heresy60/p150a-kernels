@@ -3,6 +3,7 @@ import functools
 
 import torch
 
+from ..backends import registry
 from ..config import Unsupported
 from ..reference import lora as reference
 from ..runtime import auto
@@ -83,8 +84,8 @@ def can_lora_down(x, a, wide=False):
 def lora_down_bwd(g, x, a, need=(True, True)):
     """(dX bf16, dA fp32) of lora_down. The stock version writes dX in fp32 and converts it to bf16, and reads an fp32 copy of x for dA. A side without a matching layout uses the stock operation."""
     flat = lambda t: t.reshape(-1, t.shape[-1])
-    plain = (lambda g, x: torch.ops.aten.linear_backward(x.to(a.dtype), g, a, [True, False, False])[0].to(x.dtype),
-             lambda g, x: torch.ops.aten.linear_backward(x.to(a.dtype), g, a, [False, True, False])[1])
+    plain = (lambda g, x: registry.backend().linear_backward(x.to(a.dtype), g, a, [True, False, False])[0].to(x.dtype),
+             lambda g, x: registry.backend().linear_backward(x.to(a.dtype), g, a, [False, True, False])[1])
     ours = (lambda g, x, k: gemm.tile_map_gemm(g, a, out_dtype=x.dtype, kb=k), lambda g, x, k: gemm.tile_map_gemm(flat(g).t().contiguous(), flat(x), out_dtype=a.dtype, kb=k))
     drawn = functools.cache(lambda: auto.random_like(29, g, x))
     out = [None, None]
