@@ -19,7 +19,6 @@ from torch.nn import functional as F
 
 from p150a_kernels import addcast, auto
 from p150a_kernels.autograd import lora
-from p150a_kernels.ops import gemm
 from p150a_kernels.runtime import launch as core
 
 p = argparse.ArgumentParser()
@@ -40,17 +39,46 @@ def grads(f, leaves, g):
     return [v.cpu() for v in (y.detach(), *(v.grad for v in leaves))]
 
 
+def whole_tiles():
+    """An op (m, rows, columns) that copies the tiles of m, a matrix of rows x columns tiles, into a tensor without a hidden part. Only this test uses it, so it is written in the DSL of Kohaku-TT."""
+    from kohakutt.dsl import metal as km
+
+    @km.program("p150a_test_whole_tiles")
+    def copy(p, m: km.TensorRef, out: km.Out):
+        start, count = p.split(p.runtime("tiles"), min_per_core=1)
+        cb = p.cb(0, like=m, pages=2, name="m")
+
+        @p.dm0
+        def reader(k):
+            for i in k.range(count):
+                k.read(m.page(k.let("t", start + i)), cb.reserve(1)[0])
+                k.reads_done()
+                cb.push(1)
+
+        @p.dm1
+        def writer(k):
+            for i in k.range(count):
+                cb.wait(1)
+                k.write(cb, out.page(k.let("t", start + i)), 0)
+                k.flushed()
+                cb.pop(1)
+            k.writes_done()
+
+    def launch(m, rows, columns):
+        return km.Call(inputs={"m": m}, outputs={"out": ([rows * 32, columns * 32], m.dtype)}, static={}, runtime={"tiles": rows * columns})
+
+    return km.op("p150a_test::whole_tiles(Tensor m, int rows, int columns) -> Tensor", copy)(launch).op
+
+
+whole = whole_tiles()
+
+
 def hidden(m, rows):
-    """How many values other than zero are in the hidden part of the tiles of m, whose rows (or columns) are cut off within a tile: I @ m, read to the end of the tile."""
-    n = m.shape[1] if rows else m.shape[0]
-    seg = gemm._seg(1, [1], core.tile_bytes(eye), core.tile_bytes(m), kb=1)
-    y = gemm._launch([eye, m], gemm._spec(1, [seg], [n // 32], f32, fidelity="HiFi4", w_nk=not rows), [(32, n)], f32)[0].cpu()
-    r = m.shape[0 if rows else 1]
-    assert torch.allclose(y[:r], (m if rows else m.t()).cpu(), rtol=1e-2, atol=1e-4), "hidden() does not read the tiles of m"
-    return int((y[r:] != 0).sum())
-
-
-eye = torch.eye(32, dtype=f32).to(dev)
+    """How many values other than zero are in the hidden part of the tiles of m, whose rows (or columns) are cut off within a tile."""
+    y, r = whole(m, *(-(-v // 32) for v in m.shape)).cpu(), m.shape[0 if rows else 1]
+    seen, rest = (y[:r], y[r:]) if rows else (y[:, :r], y[:, r:])
+    assert torch.equal(seen, m.cpu()), "hidden() does not read the tiles of m"
+    return int((rest != 0).sum())
 
 
 def size(t, k, n):

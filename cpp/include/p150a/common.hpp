@@ -22,13 +22,13 @@ namespace p150a {
 
     using Span = std::pair<uint32_t, uint32_t>;  // both ends included
 
+    // Something is wrong in here or with the installation, not with the call: neither Unsupported nor BadCall
     [[noreturn]] inline void fail(const std::string& what) {
-        throw std::invalid_argument("p150a_kernels: " + what);
+        throw std::runtime_error("p150a_kernels: " + what);
     }
 
-    inline uint32_t ceil_div(uint32_t a, uint32_t b) {
-        return (a + b - 1) / b;
-    }
+    inline uint64_t ceil_div(uint64_t a, uint64_t b) { return a / b + (a % b != 0); }
+    inline uint32_t ceil_div(uint32_t a, uint32_t b) { return a / b + (a % b != 0); }
 
     // Groups columns whose physical x is consecutive (a multicast rectangle must stay inside one group). A pure function that can be tested without a device.
     inline std::vector<Span> split_panels(const std::vector<uint32_t>& column_x) {

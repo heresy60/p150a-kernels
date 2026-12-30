@@ -29,13 +29,12 @@ namespace p150a {
             Handle handle;
             std::vector<int64_t> sizes;
         };
+        const StorageHead& head_of(const at::Tensor& t) { return *reinterpret_cast<const StorageHead*>(&ktt::storage_of(t)); }
 
         Handle dense_or_stored(const std::string& name, const at::Tensor& t) {
-            if (keep && block_float(t)) {
-                const auto& head = *reinterpret_cast<const StorageHead*>(&ktt::storage_of(t));
-                TORCH_CHECK(head.handle && at::IntArrayRef(head.sizes) == t.sizes() && t.storage_offset() == 0 && t.is_contiguous(),
-                            "p150a_kernels: a bfp8 input must be a whole stored tensor");
-                return head.handle;
+            if (keep && block_format(t) == "bfp8") {
+                TORCH_CHECK(lendable(t), "p150a_kernels: a bfp8 input must be a whole stored tensor");
+                return head_of(t).handle;
             }
             return original(name, t);
         }
@@ -87,22 +86,20 @@ namespace p150a {
         }
     }  // namespace
 
-    bool block_float(const at::Tensor& t) {
+    std::string block_format(const at::Tensor& t) {
         static const auto op = c10::Dispatcher::singleton().findSchemaOrThrow("ktt::storage_format", "").typed<std::string(const at::Tensor&)>();
-        const auto f = op.call(t);
-        return f == "bfp8" || f == "bfp4";
+        auto f = op.call(t);
+        return f == "bfp8" || f == "bfp4" ? f : "";
+    }
+    bool lendable(const at::Tensor& t) {
+        const auto& head = head_of(t);
+        return head.handle && at::IntArrayRef(head.sizes) == t.sizes() && t.storage_offset() == 0 && t.is_contiguous();
     }
 
-    KeepStored::KeepStored(at::TensorList inputs) {
+    KeepStored::KeepStored(bool wanted) : before(keep) {
         static const bool ready = install();
-        for (const auto& t : inputs) {
-            if (block_float(t)) {
-                TORCH_CHECK(ready, "p150a_kernels: bfp8 inputs are not supported on this kohakutt build");
-                keep = true;
-            }
-        }
+        TORCH_CHECK(ready || !wanted, "p150a_kernels: bfp8 inputs are not supported on this kohakutt build");
+        keep = wanted;
     }
-    KeepStored::~KeepStored() {
-        keep = false;
-    }
+    KeepStored::~KeepStored() { keep = before; }
 }  // namespace p150a

@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from p150a_kernels.autograd import norm as an
-from p150a_kernels.config import BUDGET, Unsupported
+from p150a_kernels.config import Unsupported
 from p150a_kernels.ops import norm as ops
 from p150a_kernels.reference import norm as ref
 from p150a_kernels.runtime import launch as core
@@ -60,6 +60,7 @@ for name, cos, sin in (("interleaved", torch.cat([c, s], -1), torch.cat([-s, s],
     except Unsupported:
         check(name, True)
 
+meta = lambda *s, dt=torch.bfloat16: torch.empty(s, dtype=dt, device="meta")
 # The split gives the first cores one group more. No core may need a table row outside what it reads.
 for grid in ((1, 1), (7, 1), (11, 10), (12, 10)):
     cores = grid[0] * grid[1]
@@ -70,21 +71,23 @@ for grid in ((1, 1), (7, 1), (11, 10), (12, 10)):
             base, extra = divmod(groups, used)
             spans = [((i * base + min(i, extra) + base + (i < extra) - 1) // heads) - ((i * base + min(i, extra)) // heads) + 1 for i in range(used)]
             check(f"rows {cores} {lines} {heads}", max(spans) <= room <= lines, (max(spans), room))
-            text = core.ops().explain("norm_rotate", [0, groups, heads, 0, 0x358637BD], *grid, 8 * BUDGET).split()
+            text = core.describe(ops.norm_rotate, meta(1, 32 * lines, 128 * heads), meta(128), *(meta(32 * lines, 64, dt=torch.float32) for _ in "cs"), card=("blackhole", *grid, 8 * 1343488))[0].text.split()
             check(f"rows of the C++ plan {cores} {lines} {heads}", int(text[text.index("rows") + 1]) == room, text)
+
+mw, mc, card = meta(128), meta(64, 64, dt=torch.float32), ("blackhole", 11, 10, 1343488)
+ok = lambda x=None, w_=mw, c_=mc, s_=mc: ops.norm_rotate(meta(1, 64, 256) if x is None else x, w_, c_, s_)
+check("the size that is changed below is taken", len(core.describe(ok, card=card)) == 1)
+for name, why, f in (("format", "bf16", lambda: ok(meta(1, 64, 256, dt=torch.float32))), ("width", "128", lambda: ok(meta(1, 64, 96))), ("rows", "32", lambda: ok(meta(1, 60, 256))), ("two sequences", "", lambda: ok(meta(2, 64, 256))),
+                     ("weight size", "128", lambda: ok(w_=meta(64))), ("trained weight", "frozen", lambda: ok(w_=meta(128).requires_grad_())), ("table rows", "", lambda: ok(c_=mc[:32], s_=mc[:32])),
+                     ("table format", "fp32", lambda: ok(c_=mc.double(), s_=mc.double())), ("gradient shape", "", lambda: ops.norm_rotate_bwd(meta(1, 64, 128), meta(1, 64, 256), mw, mc, mc))):
+    try:
+        core.describe(f, card=card)
+        check(f"{name}: not refused", False)
+    except Unsupported as e:
+        check(name, why in str(e), e)
 
 b16 = lambda *t: torch.randn(*t, generator=g).to(torch.bfloat16)
 w = b16(128)
-ok = lambda x=None, w_=w, c_=c, s_=s: ops.norm_rotate(b16(1, 64, 256) if x is None else x, w_, c_, s_)
-for name, f in (("format", lambda: ok(b16(1, 64, 256).float())), ("width", lambda: ok(b16(1, 64, 96))), ("rows", lambda: ok(b16(1, 60, 256))), ("two sequences", lambda: ok(b16(2, 64, 256))),
-                ("weight size", lambda: ok(w_=b16(64))), ("trained weight", lambda: ok(w_=b16(128).requires_grad_())), ("table rows", lambda: ok(c_=c[:32], s_=s[:32])),
-                ("table format", lambda: ok(c_=c.double(), s_=s.double())), ("gradient shape", lambda: ops.norm_rotate_bwd(b16(1, 64, 128), b16(1, 64, 256), w, c, s))):
-    try:
-        f()
-        check(f"{name}: not refused", False)
-    except Unsupported:
-        check(name, True)
-
 saved = ops.norm_rotate, ops.norm_rotate_bwd
 try:  # gradient hookup, with the reference in place of the device kernels
     ops.norm_rotate, ops.norm_rotate_bwd = ref.norm_rotate, ref.norm_rotate_bwd

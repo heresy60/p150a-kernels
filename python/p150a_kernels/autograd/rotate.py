@@ -1,7 +1,7 @@
 """Gradient of rotate: the same kernel with the other sine table."""
 import torch
 
-from ..ops.rotate import rotate, usable  # noqa: F401
+from ..ops.rotate import rotate  # noqa: F401
 
 
 class Rotate(torch.autograd.Function):

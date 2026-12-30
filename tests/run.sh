@@ -6,14 +6,14 @@ R=$(cd "$(dirname "$0")/.." && pwd); cd $R; L=${2:-runs/tests/$(date +%Y%m%d_%H%
 judge() { # name exit-code
   if [ $2 = 0 ] && ! grep -qE "failed ([1-9]|\[[^]])|^FAIL|not refused" $L/$1.log; then echo "PASS $1 | $( (grep '^checks' $L/$1.log || tail -1 $L/$1.log) | tail -1 | cut -c1-140)"; else echo "FAIL $1 (exit $2) $L/$1.log"; bad=1; fi; }
 if [ "$1" = cpu ]; then
-  for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_config cpu/cpu_auto cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_lora_up cpu/cpu_scale cpu/cpu_ranks cpu/cpu_reuse cpu/cpu_requests backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
+  for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_rings cpu/cpu_tuning cpu/cpu_auto cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_lora_up cpu/cpu_scale cpu/cpu_ranks cpu/cpu_reuse cpu/cpu_requests backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
   $PY -B tests/regression/bitcompare.py --selftest > $L/bitcompare.log 2>&1 & p[${#p[@]}]="$! bitcompare"
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
-plain=(runner queue); [ -d runs/replay ] && plain+=(replay) || echo "SKIP replay: record it on the card first, tests/cpp/record_calls.py runs/replay"
+plain=(runner layers queue); [ -d runs/replay ] && plain+=(replay) || echo "SKIP replay: record it on the card first, tests/cpp/record_calls.py runs/replay"
 if [ "$1" = cpp ]; then
   tools/build_common.sh wheel > $L/build.log || { tail -5 $L/build.log; exit 1; }  # once, before the tests that link it
   go() { local n=$1; shift; "$@" > $L/$n.log 2>&1 & p[${#p[@]}]="$! $n"; }
-  go plan tests/cpp/run.sh host plan; go consumer_sim tests/cpp/consumer/run.sh sim; for t in ${plain[@]}; do go ${t}_sim tests/cpp/run.sh sim $t; done
+  go plan tests/cpp/run.sh host plan; CXXFLAGS=-O0 go plan_unoptimised tests/cpp/run.sh host plan; go consumer_sim tests/cpp/consumer/run.sh sim; for t in ${plain[@]}; do go ${t}_sim tests/cpp/run.sh sim $t; done
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
 [ "$1" = card ] || { echo "cpu | cpp | card"; exit 2; }
 export KTT_NORM_DYNAMIC=${KTT_NORM_DYNAMIC:-0}  # the setting the README recommends: without it the stock norm, with which some tests compare, sometimes returns a wrong row

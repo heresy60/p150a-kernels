@@ -1,5 +1,6 @@
 // Two small programs used by the LoKr backward and the LoRA up backward: mix (left mix) and contract (the product that reduces the long axis).
-#include "p150a/program.hpp"
+#include "p150a/remember.hpp"
+#include "p150a/run.hpp"
 #include "p150a/tiles.hpp"
 
 #include <sstream>
@@ -10,36 +11,30 @@ namespace p150a {
         using Args = std::vector<uint32_t>;
         using Defs = std::vector<std::pair<std::string, std::string>>;
 
-        // ---- mix. Configuration: fidelity group-count P Q Kt w1-transpose X-bytes output-bytes.  Tensors: X, w1 (one fp32 tile), output
+        // ---- mix
         struct Mix {
             uint32_t fidelity, groups, p, q, kt, flip, xb, ob, sw, units, cores;
         };
-        Mix plan_mix(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Reader r{spec};
-            Mix m{};
-            m.fidelity = r.u(), m.groups = r.u(), m.p = r.u(), m.q = r.u(), m.kt = r.u(), m.flip = r.u(), m.xb = r.u(), m.ob = r.u();
-            r.end();
-            if (!m.groups || !m.kt || !m.p || !m.q || m.p > 16 || m.q > 16) fail("shapes do not match for the mix");
+        // m has the sizes and the formats
+        Mix lay_out(Mix m, const Card& card) {
             const auto fits = [&] {
-                return uint64_t(tt::tile_size(kron_format(m.fidelity))) * m.p * m.q + 4096 + 2ull * m.sw * (m.q * m.xb + m.p * m.ob) <= budget;
+                return uint64_t(tt::tile_size(kron_format(m.fidelity))) * m.p * m.q + 4096 + 2ull * m.sw * (m.q * m.xb + m.p * m.ob) <= card.budget;
             };
             for (m.sw = 4; m.sw && (m.kt % m.sw || !fits()); --m.sw) {}
-            if (!m.sw) fail("no plan fits in L1");
+            if (!m.sw) unsupported("mix: no layout fits in L1");
             m.units = m.groups * (m.kt / m.sw);
-            m.cores = std::min(m.units, gx * gy);
+            m.cores = std::min<uint64_t>(m.units, uint64_t{card.columns} * card.rows);
             return m;
         }
-        std::string text(const Mix& m, uint32_t gx, uint32_t gy) {
+        std::string text(const Mix& m, const Card& card) {
             std::ostringstream o;
-            o << "mix device " << gx << "x" << gy << " cores " << m.cores << " units " << m.units << " " << m.p << "x" << m.q << " sw " << m.sw;
+            o << "mix" << device_text(card) << m.cores << " units " << m.units << " " << m.p << "x" << m.q << " sw " << m.sw;
             return o.str();
         }
-        std::string explain_mix(const Spec& s, uint32_t gx, uint32_t gy, uint32_t budget) { return text(plan_mix(s, gx, gy, budget), gx, gy); }
 
-        ProgramDescriptor build_mix(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
+        // Tensors: X, w1 (one fp32 tile), output
+        ProgramDescriptor build(const Mix& m, const std::vector<ttnn::Tensor>& t) {
             const Topology topo(t.at(0));
-            const Mix m = plan_mix(spec, topo.gx, topo.gy, budget());
-            plan_text = text(m, topo.gx, topo.gy);
             const uint64_t columns = uint64_t(m.groups) * m.kt;
             check_tensors(t, {{stored_as(m.xb), columns * m.q}, {tt::DataFormat::Float32, 1}, {stored_as(m.ob), columns * m.p}});
             ProgramDescriptor desc;
@@ -64,13 +59,35 @@ namespace p150a {
             return desc;
         }
 
-        // ---- contract. Configuration: fidelity kind M N K K2 kb (0 = automatic) layout (-1 automatic, 0 per column, 1 whole) A-bytes B-bytes.  Tensors: A, B, output
+        Plan make(const MixRequest& r, const Card& card) {
+            const Shape &x = r.x.shape, &w1 = r.w1.shape;
+            if (x.size() < 2) bad_call("mix: x needs two dimensions, not " + shape_text(x));
+            if (r.w1.format != Format::fp32 || w1.size() != 2 || !elements(w1) || std::max(w1[0], w1[1]) > 16) unsupported("mix: w1 has to be an fp32 matrix with sides up to 16, not " + shape_text(w1));
+            const uint32_t p = w1[r.flip ? 1 : 0], q = w1[r.flip ? 0 : 1];
+            if (!whole_tiles(x) || !elements(x)) unsupported("mix: the last two dimensions of x have to be multiples of 32, not " + shape_text(x));
+            if (r.slices > SliceLayout::stacked) bad_call("mix: unknown layout of the slices");
+            const bool stacked = r.slices == SliceLayout::stacked;
+            if (stacked ? x.end()[-2] != q * 32 : x.back() % (q * 32) != 0) unsupported("mix: x has to be " + std::string(stacked ? "[G, Q * 32, S]" : "[.., T, Q * S]") + " with S a multiple of 32 and Q " + std::to_string(q) + ", not " + shape_text(x));
+            check_fidelity(Tested::lokr, r.fidelity);
+            const uint32_t s = stacked ? x.back() : x.back() / q, tiles = tile_total(elements(x) / 1024);
+            Mix m{};
+            m.fidelity = uint32_t(r.fidelity), m.p = p, m.q = q, m.kt = s / 32, m.flip = r.flip, m.xb = tile_bytes(r.x), m.ob = tile_bytes_out(r.out);
+            m.groups = tiles / q / m.kt;
+            m = lay_out(m, card);
+            const Shape sizes = r.sizes.value_or(Shape{m.groups, p * 32, s});
+            const uint64_t made = uint64_t{m.groups} * p * m.kt;
+            if (!whole_tiles(sizes) || elements(sizes) / 1024 != made) bad_call("mix: the output has " + std::to_string(made) + " tiles, which is not " + shape_text(sizes));
+            return planned(card, "mix", {m.fidelity, m.groups, m.p, m.q, m.kt, m.flip, m.xb, m.ob}, text(m, card), {r.x, r.w1}, {{sizes, r.out}}, [m](const std::vector<ttnn::Tensor>& t) { return build(m, t); });
+        }
+
+        // ---- contract. kind 0: token_gram, m x n tiles with k rows of tiles. kind 1: slice_gram, m = P, n = Q, k rows of tiles of which k2 (R) belong together
         struct Contract {
-            uint32_t fidelity, kind, m, n, k, k2, kb, ab, bb;
+            uint32_t fidelity, kind, m, n, k, k2, kb, ab, bb, ob;
             bool whole;
-            uint32_t rows, cols, cores, pck, bn, blocks, sh, sw, c, members, depth, l1, cr, rounds;
+            uint32_t rows, cols, cores, pck, bn, blocks, sh, sw, c, members, depth, l1, cr, rounds;  // whole: every core makes the whole output
         };
-        bool fit(Contract& c, uint32_t gx, uint32_t gy, uint32_t budget, uint32_t want_kb) {
+        bool fit(Contract& c, const Card& card, uint32_t want_kb) {
+            const uint32_t gx = card.columns, gy = card.rows;
             if (c.whole) {
                 c.pck = ceil_div(c.k, gx * gy), c.cores = ceil_div(c.k, c.pck), c.bn = c.n, c.members = c.cores;
                 c.cols = std::min(c.cores, gx), c.rows = ceil_div(c.cores, gx);
@@ -78,19 +95,17 @@ namespace p150a {
                 c.pck = ceil_div(c.k, gy), c.rows = ceil_div(c.k, c.pck), c.bn = ceil_div(c.n, gx), c.cols = ceil_div(c.n, c.bn);
                 c.cores = c.rows * c.cols, c.members = c.rows;
             }
-            const uint32_t tiles = c.m * c.bn;
-            const uint32_t share = ceil_div(tiles, c.members);
-            c.sh = c.sw = 1;
-            for (const auto& [h, w] : {std::pair{2u, 2u}, {1u, 4u}, {4u, 1u}, {1u, 3u}, {3u, 1u}, {1u, 2u}, {2u, 1u}}) {
-                if (c.m % h == 0 && c.bn % w == 0 && h * w > c.sh * c.sw) c.sh = h, c.sw = w;
-            }
+            const uint64_t tiles = uint64_t{c.m} * c.bn;
+            if (tiles > card.budget / 4096) return false;
+            const uint32_t share = ceil_div(tiles, uint64_t{c.members});
+            std::tie(c.sh, c.sw) = subblock(c.m, c.bn);
             for (const uint32_t split : {1u, 2u, 4u, 8u}) {
             c.cr = ceil_div(share, split), c.rounds = ceil_div(share, c.cr), c.c = c.cr * c.rounds;
             for (c.kb = want_kb ? want_kb : 4; c.kb; c.kb = want_kb ? 0 : c.kb / 2) {
                 if (!want_kb && c.kb > 1 && (c.kb > c.pck || ceil_div(c.pck, c.kb) * c.kb > c.pck + c.pck / 8)) continue;
                 for (c.depth = 2; c.depth; --c.depth) {
-                    const uint64_t bytes = 4096ull * (tiles + c.members * c.cr + 2) + uint64_t(c.depth) * c.kb * (c.m * c.ab + c.bn * c.bb) + (c.kind ? 0 : uint64_t(c.kb) * c.m * c.ab);
-                    if (bytes <= budget) {
+                    const uint64_t a = uint64_t{c.m} * c.ab, b = uint64_t{c.bn} * c.bb, bytes = plus(4096 * (tiles + uint64_t{c.members} * c.cr + 2), times(c.kb, c.depth * (a + b) + (c.kind ? 0 : a)));
+                    if (bytes <= card.budget) {
                         c.blocks = ceil_div(c.pck, c.kb), c.l1 = bytes;
                         return true;
                     }
@@ -99,43 +114,33 @@ namespace p150a {
             }
             return false;
         }
-        Contract plan_contract(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Reader r{spec};
-            Contract c{};
-            c.fidelity = r.u(), c.kind = r.u(), c.m = r.u(), c.n = r.u(), c.k = r.u(), c.k2 = r.u();
-            const uint32_t kb = r.u();
-            const int64_t layout = r.next();
-            c.ab = r.u(), c.bb = r.u();
-            r.end();
-            if (!c.m || !c.n || !c.k || !c.k2 || c.kind > 1) fail("shapes do not match for the contraction");
+        // c has the sizes and the formats
+        Contract lay_out(const Contract& c, const Card& card, const GramOptions& options) {
             Contract best{};
             uint64_t cost = UINT64_MAX;
             for (const bool whole : {true, false}) {
-                if (layout >= 0 && whole != (layout == 1)) continue;
+                if (whole != options.whole.value_or(whole)) continue;
                 Contract t = c;
                 t.whole = whole;
-                if (!fit(t, gx, gy, budget, kb)) continue;
+                if (!fit(t, card, options.kb)) continue;
                 // tile products + transposes + (per column) the share one core reads and hands out + gathering and adding
                 const uint64_t v = uint64_t(t.pck) * (t.m * t.bn + (t.kind ? 0 : t.m) + (whole ? 0 : 2 * t.m)) + 2ull * t.members * t.c;
                 if (v < cost) cost = v, best = t;
             }
-            if (cost == UINT64_MAX) fail("no plan fits in L1");
+            if (cost == UINT64_MAX) unsupported("contract: no layout fits in L1");
             return best;
         }
-        std::string text(const Contract& c, uint32_t gx, uint32_t gy) {
+        std::string text(const Contract& c, const Card& card) {
             std::ostringstream o;
-            o << "contract " << (c.whole ? "whole" : "column") << " device " << gx << "x" << gy << " cores " << c.cores << " (" << c.cols << "x" << c.rows << ") k/core " << c.pck
+            o << "contract " << (c.whole ? "whole" : "column") << device_text(card) << c.cores << " (" << c.cols << "x" << c.rows << ") k/core " << c.pck
               << " out " << c.m << "x" << c.bn << " kb " << c.kb << " sub " << c.sh << "x" << c.sw << " reduce " << c.members << "x" << c.cr << "x" << c.rounds << " cb " << c.l1;
             return o.str();
         }
-        std::string explain_contract(const Spec& s, uint32_t gx, uint32_t gy, uint32_t budget) { return text(plan_contract(s, gx, gy, budget), gx, gy); }
 
-        ProgramDescriptor build_contract(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
+        // Tensors: A, B, output
+        ProgramDescriptor build(const Contract& c, const std::vector<ttnn::Tensor>& t) {
             const Topology topo(t.at(0));
-            const Contract c = plan_contract(spec, topo.gx, topo.gy, budget());
-            plan_text = text(c, topo.gx, topo.gy);
-            // The configuration does not name the format of the output
-            check_tensors(t, {{stored_as(c.ab), uint64_t(c.k) * c.m}, {stored_as(c.bb), uint64_t(c.k) * c.n}, {format_of(t.at(2)), uint64_t(c.m) * c.n}});
+            check_tensors(t, {{stored_as(c.ab), uint64_t(c.k) * c.m}, {stored_as(c.bb), uint64_t(c.k) * c.n}, {stored_as(c.ob), uint64_t(c.m) * c.n}});
             ProgramDescriptor desc;
             const auto xy = [&](uint32_t x, uint32_t y) {
                 const auto p = topo.physical(x, y);
@@ -200,6 +205,48 @@ namespace p150a {
             desc.kernels.push_back(k);
             return desc;
         }
-        const bool registered = add_op("mix", build_mix, explain_mix) && add_op("contract", build_contract, explain_contract);
+
+        Plan finish(Contract c, const Card& card, const GramOptions& options, const TensorInfo& a, const TensorInfo& b, const TensorInfo& out) {
+            check_fidelity(Tested::lokr, options.fidelity);
+            c.fidelity = uint32_t(options.fidelity), c.ab = tile_bytes(a), c.bb = tile_bytes(b), c.ob = tile_bytes_out(out.format);
+            c = lay_out(c, card, options);
+            return planned(card, "contract", {c.fidelity, c.kind, c.m, c.n, c.k, c.k2, options.kb, number(options.whole), c.ab, c.bb, c.ob}, text(c, card), {a, b}, {out}, [c](const std::vector<ttnn::Tensor>& t) { return build(c, t); });
+        }
+        Plan make(const TokenGramRequest& r, const Card& card) {
+            const Shape &a = r.a.shape, &b = r.b.shape;
+            const uint64_t rows = r.m ? elements(a) / 32 / r.m : 0;
+            if (!r.m || !r.n || r.m % 32 || r.n % 32 || !whole_tiles(a) || !whole_tiles(b) || a.back() % r.m || b.back() % r.n || !rows || elements(b) / 32 / r.n != rows) {
+                bad_call("token_gram: as many rows of " + std::to_string(r.m) + " as of " + std::to_string(r.n) + ", all multiples of 32, not " + shape_text(a) + " and " + shape_text(b));
+            }
+            Contract c{};
+            c.m = r.m / 32, c.n = r.n / 32, c.k = tile_total(rows), c.k2 = 1;
+            return finish(c, card, r.options, r.a, r.b, {{r.m, r.n}, r.out});
+        }
+        Plan make(const SliceGramRequest& r, const Card& card) {
+            const Shape &g = r.g.shape, &z = r.z.shape;
+            if (!r.p || !r.q || !r.r) unsupported("slice_gram: P, Q or R is 0");
+            if (std::max(r.p, r.q) > UINT32_MAX / 32) unsupported("slice_gram: the output is too large");
+            const uint64_t slice = 32ull * r.r, groups = elements(g) / slice / r.p;  // elements of one slice, and how often there are P of them
+            if (r.r % 32 || !whole_tiles(g) || !whole_tiles(z) || g.back() % r.r || z.back() % r.r || !groups || elements(g) % times(slice, r.p) || elements(z) % times(slice, r.q) || elements(z) / slice / r.q != groups) {
+                bad_call("slice_gram: g " + shape_text(g) + " and z " + shape_text(z) + " do not have the slices of P " + std::to_string(r.p) + ", Q " + std::to_string(r.q) + " and R " + std::to_string(r.r));
+            }
+            Contract c{};
+            c.kind = 1, c.m = r.p, c.n = r.q, c.k2 = r.r / 32, c.k = tile_total(times(groups, c.k2));
+            return finish(c, card, r.options, r.g, r.z, {{r.p * 32, r.q * 32}, Format::fp32});
+        }
     }  // namespace
+
+    std::shared_ptr<const Plan> plan(const MixRequest& request, const Card& card) { return remembered(request, card, make); }
+    std::shared_ptr<const Plan> plan(const TokenGramRequest& request, const Card& card) { return remembered(request, card, make); }
+    std::shared_ptr<const Plan> plan(const SliceGramRequest& request, const Card& card) { return remembered(request, card, make); }
+
+    ttnn::Tensor mix(const ttnn::Tensor& x, const ttnn::Tensor& w1, Fidelity fidelity, SliceLayout slices, bool flip, const std::optional<Shape>& sizes, Format out) {
+        return run(*plan(MixRequest{info_of(x), info_of(w1), flip, slices, sizes, out, fidelity}, card_of(x)), {x, w1}).at(0);
+    }
+    ttnn::Tensor token_gram(const ttnn::Tensor& a, const ttnn::Tensor& b, uint32_t m, uint32_t n, const GramOptions& options, Format out) {
+        return run(*plan(TokenGramRequest{info_of(a), info_of(b), m, n, out, options}, card_of(a)), {a, b}).at(0);
+    }
+    ttnn::Tensor slice_gram(const ttnn::Tensor& g, const ttnn::Tensor& z, uint32_t p, uint32_t q, uint32_t r, const GramOptions& options) {
+        return run(*plan(SliceGramRequest{info_of(g), info_of(z), p, q, r, options}, card_of(g)), {g, z}).at(0);
+    }
 }  // namespace p150a

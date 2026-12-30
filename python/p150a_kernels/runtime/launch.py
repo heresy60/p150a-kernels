@@ -1,8 +1,12 @@
 """Runs dedicated programs, plus small helpers that inspect tensors beforehand. Whatever touches the device is left to the chosen backend."""
+import contextlib
+import threading
+from typing import NamedTuple
+
 import torch
 
 from ..backends import registry
-from ..config import BFP8_BYTES, BUDGET, BYTES, FIDELITY, SCALAR, TESTED, Unsupported  # noqa: F401
+from ..config import BFP8_BYTES, BYTES, FIDELITY, Unsupported
 from .stats import reset_stats, stats  # noqa: F401
 
 
@@ -11,25 +15,69 @@ def ops():
     return registry.backend().library()
 
 
+class Plan(NamedTuple):
+    """What a call of a kernel started, or would start."""
+    name: str  # of the program, as in stats()
+    text: str  # how the work is laid out
+    tuning: str  # matrix products: the key of this product in the table of measured layouts, whatever its layout is. Otherwise empty
+    outputs: list
+
+
+class _Watch(threading.local):
+    card, plans = None, None  # the card that describe() plans for in this thread, and the list of the plans made in it
+
+
+_watch = _Watch()
+
+
+@contextlib.contextmanager
+def watch(card=None):
+    """The list of Plan of all kernels that are called inside, in this thread. With a card, see describe(), they are only planned. The outputs in it have no values, so that the list keeps no memory of the card."""
+    before = _watch.card, _watch.plans
+    _watch.card, _watch.plans = card and tuple(card), []
+    try:
+        yield _watch.plans
+    finally:
+        _watch.card, _watch.plans = before
+
+
+def _planning():
+    return _watch.card
+
+
+def card():
+    """(chip, columns, rows, bytes of L1 per core for the buffers of one program) of the open card, or of the one that describe() plans for."""
+    return _planning() or registry.backend().card()
+
+
 def grid_key():
-    return registry.backend().grid()
+    there = _planning()
+    return there[1:3] if there else registry.backend().grid()
 
 
 def on_card(t):
-    """Is this a tensor of the chosen backend. For a CPU tensor no backend is loaded."""
+    """Is this a tensor of the chosen backend. For a CPU tensor no backend is loaded. Inside describe() the tensors on the meta device count as such."""
+    if _planning():
+        return t.is_meta
     return t.device.type != "cpu" and t.device.type == registry.backend().DEVICE_TYPE
 
 
 def fidelity(given=None, kernel=None):
     """Name of the fidelity to run in: `given`, or without it the one a stock operation would be queued in now (KTT_FIDELITY, kohakutt.numerics).
     Ask when the program is queued, as the stock operations do. A backward, and the recomputation of a checkpoint inside it, then take the setting that holds where backward() was called;
-    that of the forward does not carry over (tests/card/card_fidelity.py). kernel: a key of TESTED, to refuse a fidelity it was not tested in."""
+    that of the forward does not carry over (tests/card/card_fidelity.py). kernel: refuse a fidelity in which this group of kernels was not tested, see refused_in()."""
     name = given or registry.backend().fidelity()
     if name not in FIDELITY:
         raise ValueError(f"unknown fidelity {name}")
-    if kernel and name not in TESTED[kernel]:
-        raise Unsupported(f"{kernel} is not tested in {name}, only in {' and '.join(TESTED[kernel])}")
+    why = kernel and refused_in(kernel, name)
+    if why:
+        raise Unsupported(why)
     return name
+
+
+def refused_in(kernel, name):
+    """Why this group of kernels (gemm, lora, lokr, attention, precise attention) does not run in a fidelity, or "". Every kernel checks its own. This is for code that computes a part with stock operations and has to know before."""
+    return ops().refused_fidelity(kernel, name)
 
 
 def rectangle(workers):
@@ -41,33 +89,25 @@ def rectangle(workers):
     return gx, gy
 
 
-class Refused(str):
-    """Reason why a configuration does not fit."""
-
-
-_FITS = {}  # configuration -> plan text or Refused
-
-
-def launch(op, tensors, spec, sizes, scalars):
-    """Plans with the same configuration before running. If it does not fit, nothing is queued and Unsupported is raised (an error inside the queue only shows up when a value is read)."""
-    library, grid = ops(), grid_key()  # A broken library or backend raises right here. Caught by the except below, it would be hidden as Unsupported
-    key = (op, *spec, *grid)
-    if key not in _FITS:
-        try:
-            _FITS[key] = library.explain(op, spec, *grid, BUDGET)
-        except (RuntimeError, ValueError) as e:
-            _FITS[key] = Refused(str(e).splitlines()[0][-160:])
-    if isinstance(_FITS[key], Refused):
-        raise Unsupported(str(_FITS[key]))  # a new exception each time: a stored one would keep the frames it passed through, and with them their card tensors, alive
-    return library.launch(op, tensors, spec, sizes, scalars)
-
-
 def call(name, *args):
     """An operation that checks, plans and queues in C++. A call that the kernel cannot take comes back with the reason, and nothing was queued. A wrong call raises ValueError by itself."""
-    out, refused = getattr(ops(), name)(*args)
+    there = _planning()
+    out, plan, refused = getattr(ops(), name)(*args, " ".join(map(str, there)) if there else "")
     if refused:
         raise Unsupported(refused)
+    if _watch.plans is not None:
+        _watch.plans.append(Plan(*plan, [torch.empty(t.shape, dtype=t.dtype, device="meta") for t in out]))
     return out
+
+
+def describe(kernel, *args, card, **options):
+    """What kernel(*args, **options) would start, a list of Plan, or the exception it would raise. Needs no card and starts nothing.
+    card: as in card(), any chip and grid. The tensors are on the meta device, those stored as bfp8 with the dtype torch.float8_e4m3fn."""
+    if not card:
+        raise ValueError("describe() needs a card: chip, columns, rows and budget. Without one the kernel would run")
+    with watch(card) as plans:
+        kernel(*args, **options)
+    return plans
 
 
 def tiles(n):
@@ -85,12 +125,9 @@ def tile_bytes(t):
 
 
 def storage_format(t):
-    return registry.backend().storage_format(t) if on_card(t) else str(t.dtype)
-
-
-def plain(t):
-    """The kernels read stored tiles from number 0, so sliced views, transposed views and expanded tensors are copied first."""
-    return t if t.is_contiguous() and t.storage_offset() == 0 else t.clone(memory_format=torch.contiguous_format)
+    if _planning() and t.dtype == torch.float8_e4m3fn:
+        return "bfp8"
+    return registry.backend().storage_format(t) if on_card(t) and not t.is_meta else str(t.dtype)
 
 
 def rows(shape):

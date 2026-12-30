@@ -1,5 +1,5 @@
 """Tests that protect the structure without a card: short names and real paths are the same module, code that touches kohakutt stays in one folder, the common C++ code names no backend,
-references use no kernel code, built device kernels equal their sources, tuning files match their grid."""
+references use no kernel code, built device kernels equal their sources."""
 import ast
 import builtins
 import dis
@@ -108,14 +108,15 @@ else:
 # The common library has to build and run where there is no Python, no torch and no Kohaku-TT
 scripts = [ROOT + "/tools/" + f for f in ("flags.sh", "build_common.sh", "install.sh", "fetch_tt_metal.sh")]
 code = {os.path.basename(f): re.sub(r"(?m)(^|\s)#.*", "", open(f).read()) if os.path.exists(f) else None for f in scripts}
-leak = [f for f, text in code.items() if text is None or re.search(r"python|\$PY\b", text)]
+leak = [f for f, text in code.items() if text is None or re.search(r"python(?!/p150a_kernels/)|\$PY\b", text)]  # the folder python/p150a_kernels holds the measured layouts and gets the libraries
 check("the scripts that build the common library exist and call no Python", not leak, leak)
 needed = re.findall(r"NEEDED.*\[(.*)\]", subprocess.run(["readelf", "-d", built + "/libp150a_kernels.so"], capture_output=True, text=True).stdout)
 check("the common library needs TT-NN and neither Kohaku-TT nor torch nor Python", any("ttnn" in n for n in needed) and not re.search("ktt|kohaku|torch|python|libc10", " ".join(needed)), needed)
 leak = [os.path.relpath(f, ROOT) for f in glob.glob(ROOT + "/cpp/**/*pp", recursive=True) + glob.glob(ROOT + "/tests/ttsim/*") if "set_kernel_dir" in open(f).read()]
 check("nobody has to tell the common library where its device kernels are", not leak, leak)
-from p150a_kernels.runtime import tune  # noqa: E402
-
-wrong = [f for f in glob.glob(tune.DIR + "/*.json") if any(not k.startswith(os.path.basename(f)[:-5] + "|") for k in json.load(open(f)))]
-check("tuning file names and keys have the same grid", not wrong and len(tune.TABLE) >= 48, wrong)
+if os.path.exists(ROOT + "/.gitattributes"):  # what `git archive` leaves out. The copy without it has to work, so nothing else may use or mention it
+    out = [line.split()[0] for line in open(ROOT + "/.gitattributes") if "export-ignore" in line and line[0] not in "#."]
+    kept = [f for f in subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True).stdout.splitlines() if not any(f == p or f.startswith((p + "/", ".")) for p in out) and os.path.exists(f"{ROOT}/{f}")]
+    leak = [f"{f}: {p}" for f in kept for p in out if p in open(f"{ROOT}/{f}", encoding="utf-8", errors="replace").read()]
+    check("no public file needs one that is left out of the public copy", out and len(kept) > 100 and not leak, leak or len(kept))
 sys.exit(bad > 0)

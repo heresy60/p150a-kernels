@@ -1,6 +1,6 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: DEVICE_TYPE, library, device, grid, fidelity, numerics, synchronize, storage_format, version, metal_version, build, build_id,
+What the shared code uses from a backend: DEVICE_TYPE, library, device, card, grid, fidelity, numerics, synchronize, storage_format, version, metal_version, build, build_id,
 linear_backward, ELEMENTWISE_WAY, other_bits and lokr_by_hand. The last three are about the stock operations of this backend, see stock.py."""
 import functools
 import hashlib
@@ -10,8 +10,6 @@ import os
 import torch
 
 from ...autograd import retile, rotate  # noqa: F401  # their old place: training scripts outside this repository still ask the backend for them
-from ... import config
-from ...config import BUDGET
 from . import stock
 from .stock import ELEMENTWISE_WAY  # noqa: F401
 
@@ -33,7 +31,6 @@ def library():
         import kohakutt.extension
 
         kohakutt.extension.load(LIBRARY)
-        torch.ops.p150a.set_budget(BUDGET)
         _loaded = True
     return torch.ops.p150a
 
@@ -54,6 +51,11 @@ def device():
     import kohakutt
 
     return kohakutt.device(0)
+
+
+def card():
+    """(chip, columns, rows, bytes of L1 per core for the buffers of one program) of the open device. An error for a chip whose budget was not measured."""
+    return library().card()
 
 
 def grid():
@@ -95,14 +97,14 @@ def linear_backward(x, g, weight, need):
     return torch.ops.aten.linear_backward(x, g, weight, need)
 
 
-def other_bits(op, rows, columns):
-    """Why the kernel op (modulate, scale_bwd) gives other bits than the stock operations for this size in tiles, or None if it gives the same."""
+def other_bits(op, rows, columns, grid):
+    """Why the kernel op (modulate, scale_bwd) gives other bits than the stock operations for this size in tiles, or None if it gives the same. grid: a function that returns the columns and rows of the card."""
     return stock.other_bits(op, rows, columns, lambda: (library(), grid())[1])  # the library first: if it is broken that is the error, and not a refusal
 
 
 @functools.cache  # none of the three changes while a process runs
 def _as_checked():
-    return {"version": version(), "tt-metal": metal_version(), "chip": config.HARDWARE} == stock.CHECKED
+    return {"version": version(), "tt-metal": metal_version(), "chip": card()[0]} == stock.CHECKED
 
 
 def lokr_by_hand(p, q, s, r, turned, tokens, fidelity):

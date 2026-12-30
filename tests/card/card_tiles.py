@@ -114,8 +114,11 @@ for name, y, d in (("front part", z[:, :1088], e), ("back part", z[:, 64:], e), 
     added(name, y, d)
 for name, y, d in (("not whole tiles", z[:, :1080], e[:, :1080]), ("bf16 d", z, z), ("empty", z[:, :0], e[:, :0])):  # not for the kernel: stock operations, but also rounded once
     check("addcast " + name, A.add(y, d), (y.to(fp) + d).to(bf) if d.dtype == fp else y + d)
-    if A.usable(y, d):
-        bad.append("usable " + name)
+    try:
+        core.call("add_cast", y, d)
+        bad.append("not refused: " + name)
+    except core.Unsupported:
+        pass
 y, d, g = z[:, :1088].clone().requires_grad_(), e.clone().requires_grad_(), torch.randn(1, 1088, 2048, generator=gen).to(bf).to(dev)
 A.AddCast.apply(y, d).backward(g)
 check("gradient of AddCast for y", y.grad, g)

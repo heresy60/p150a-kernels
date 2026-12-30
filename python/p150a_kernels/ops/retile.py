@@ -9,10 +9,7 @@ from ..runtime import launch as core
 
 def retile(a, sizes, dtype):
     """Tile i of a -> tile i of a new tensor of shape sizes and dtype (bf16 or fp32). Both have the same number of tiles, and their last two dimensions are multiples of 32."""
-    whole = core.plain(a)
-    if whole is not a and core.storage_format(a).startswith("bfp"):  # the copy of a view is bf16, so C++ would not see it
-        raise core.Unsupported("p150a_kernels: retile: only bf16 and fp32")
-    return core.call("retile", whole, list(sizes), dtype)[0]
+    return core.call("retile", a, list(sizes), dtype)[0]
 
 
 def stack(x, m, dtype):

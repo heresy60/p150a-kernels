@@ -14,9 +14,12 @@ Every step rounds exactly like the stock one. What decides the bits:
 - the row sum of the backward adds column vectors from the right, then lanes at distance 4, 2, 1
 The stock norm shares a row between several cores when there are fewer rows than cores and then sums in another order, so tiny inputs may differ in the last digit.
 Results below about 1e-34 may differ too: there the stock rotation can round the wrong way."""
+import torch
+
 from p150a_kernels.runtime import launch as core
 
 D = 128
+plain = lambda t: t if t.is_contiguous() and t.storage_offset() == 0 else t.clone(memory_format=torch.contiguous_format)
 _OPS = {}
 
 _COMMON = """
@@ -413,9 +416,9 @@ def _op(back):
 
 
 def norm_rotate(x, weight, cos, sin, eps):
-    x = core.plain(x)
-    return _op(False)(x, x, core.plain(weight), cos, sin, eps)
+    x = plain(x)
+    return _op(False)(x, x, plain(weight), cos, sin, eps)
 
 
 def norm_rotate_bwd(d, x, weight, cos, sin, eps):
-    return _op(True)(core.plain(x), core.plain(d), core.plain(weight), cos, sin, eps)
+    return _op(True)(plain(x), plain(d), plain(weight), cos, sin, eps)

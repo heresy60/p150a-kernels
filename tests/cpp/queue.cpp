@@ -11,11 +11,9 @@ using namespace test;
 namespace {
     constexpr auto bf = Format::bf16, fp = Format::fp32;
 
-    // Y = X W with HiFi4. The numbers are explained at parse() in cpp/ops/gemm/gemm.cpp
-    p150a::Plan product(uint32_t rows, uint32_t k, uint32_t columns, Format in, Format out) {
-        const auto bytes = [](Format f) { return f == fp ? 4096 : 2048; };
-        return plan_of("gemm", {3, 0, 0, rows / 32, 0, 0, 0, 0, 0, 0, 0, 0, -1, bytes(out), 1, columns / 32, 1, 0, k / 32, 0, 0, 0, 0, 0, bytes(in), bytes(in), 1, k / 32, 0},
-            {{{rows, k}, in}, {{k, columns}, in}}, {{{rows, columns}, out}});
+    // Y = X W
+    std::shared_ptr<const Plan> product(uint32_t rows, uint32_t k, uint32_t columns, Format in, Format out) {
+        return plan(TileMapGemmRequest{{{{rows, k}, in}}, {{{k, columns}, in}}, TileMap::concat, {}, {Fidelity::HiFi4, out}}, card_of(*device));
     }
 
     struct Read { std::string name; ttnn::Tensor got; Mat want; };
@@ -37,7 +35,7 @@ namespace {
     // The two outputs of lora_up_bwd go on into other kernels before anything was read. With `release` the inputs are gone and their memory is written again.
     // Inputs and answers are made before, so that the calls come faster than the card can work and really wait in the queue
     void chain(const std::string& name, uint32_t calls, bool release) {
-        const auto back = plan_of("lora_up_bwd", {3, 8, 4, 1, 2048, 4096, 4096, 0, 0}, {{{256, 128}, bf}, {{256, 32}, fp}, {{32, 128}, fp}}, {{{256, 32}, fp}, {{32, 128}, fp}});
+        const auto back = plan(LoraUpBwdRequest{{{256, 128}, bf}, {{256, 32}, fp}, {{{32, 128}, fp}}, Fidelity::HiFi4}, card_of(*device));
         const auto next = product(256, 32, 32, fp, fp);
         struct Call { std::vector<ttnn::Tensor> in; ttnn::Tensor w; Mat first, second; };
         std::vector<Call> ready;
@@ -62,18 +60,18 @@ namespace {
         if (real) heavy.push_back(ttnn::Tensor::from_vector(std::vector<bfloat16>(8192 * 8192), spec_of({8192, 8192}, DataType::BFLOAT16), device.get()));
         const auto slow = real ? product(8192, 8192, 8192, bf, bf) : next;
         if (real) {  // every kernel of the loop once, so that none is compiled while the clock runs
-            run(slow, {heavy[0], heavy[0]});
-            const auto out = run(back, ready[0].in);
-            run(next, {out[0], ready[0].w}), retile(out[1], {128, 32}, bf);
+            run(*slow, {heavy[0], heavy[0]});
+            const auto out = run(*back, ready[0].in);
+            run(*next, {out[0], ready[0].w}), retile(out[1], {128, 32}, bf);
             retile(G9, {128, 256}, bf), retile(H9, {32, 256}, fp), retile(B9, {128, 32}, fp);
         }
         distributed::Finish(device->mesh_command_queue());
         const auto start = std::chrono::steady_clock::now();
         const auto ms = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count(); };
-        for (uint32_t i = 0; real && i < 10; ++i) run(slow, {heavy[0], heavy[0]});
+        for (uint32_t i = 0; real && i < 10; ++i) run(*slow, {heavy[0], heavy[0]});
         for (uint32_t i = 0; i < calls; ++i) {
             auto& c = ready[i];
-            const auto out = run(back, c.in);
+            const auto out = run(*back, c.in);
             if (release) {
                 if (free.size() == 9) free.erase(free.begin(), free.begin() + 3);
                 for (const auto& t : c.in) free.push_back(range(t));
@@ -87,7 +85,7 @@ namespace {
                 }
             }
             const std::string call = " of call " + std::to_string(i + 1);
-            all.push_back({"dH W" + call, run(next, {out[0], c.w}).at(0), std::move(c.first)});
+            all.push_back({"dH W" + call, run(*next, {out[0], c.w}).at(0), std::move(c.first)});
             all.push_back({"dB" + call, retile(out[1], {128, 32}, bf), std::move(c.second)});
         }
         const auto queued = ms();
@@ -108,7 +106,7 @@ namespace {
         for (uint32_t i = 0; i < 9; ++i) {
             const uint32_t rows = i % 2 ? 320 : 64;
             const Mat x = whole(rows * 64, 1), w = whole(64 * 32, 1);
-            all.push_back({std::to_string(rows) + " rows in call " + std::to_string(i + 1), run(i % 2 ? b : a, {up(x, {rows, 64}, false), up(w, {64, 32}, false)}).at(0), mul(x, w, rows, 64, 32)});
+            all.push_back({std::to_string(rows) + " rows in call " + std::to_string(i + 1), run(i % 2 ? *b : *a, {up(x, {rows, 64}, false), up(w, {64, 32}, false)}).at(0), mul(x, w, rows, 64, 32)});
         }
         read_all("gemm, two sizes in turns", all);
         all.clear();
@@ -126,7 +124,7 @@ namespace {
         read_all("retile, one program and two output shapes in turns: values", all);
         const Mat x = whole(64 * 64, 1);
         const auto t = up(x, {64, 64}, false);
-        exact("the same tensor as both inputs", run(product(64, 64, 64, bf, bf), {t, t}).at(0), mul(x, x, 64, 64, 64));
+        exact("the same tensor as both inputs", run(*product(64, 64, 64, bf, bf), {t, t}).at(0), mul(x, x, 64, 64, 64));
     }
 
     void all_of(const std::string& cache, uint32_t calls) {

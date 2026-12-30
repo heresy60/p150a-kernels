@@ -4,7 +4,7 @@ mode: "reference" = device operations with the same meaning, "strict" = dedicate
 The short names (p150a_kernels.lokr and so on) point to the modules in the table below. They are loaded on first use."""
 import importlib
 
-from .ops import Unsupported, explain, multi_gemm, reset_stats, stats, sum_gemm, tile_map_gemm  # noqa: F401
+from .ops import Unsupported, describe, multi_gemm, reset_stats, stats, sum_gemm, tile_map_gemm  # noqa: F401
 
 __version__ = "0.5.0"
 

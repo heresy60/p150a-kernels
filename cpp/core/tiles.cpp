@@ -27,30 +27,26 @@ namespace p150a {
         return p;
     }
 
-    uint32_t tile_total(uint64_t tiles) {
-        if (!tiles || tiles > UINT32_MAX) fail("tile count is zero or does not fit into 32 bits");
-        return static_cast<uint32_t>(tiles);
-    }
-
-    std::string shape_text(const std::vector<uint32_t>& shape) {
-        std::string out = "(";
-        for (const uint32_t v : shape) out += (out.size() > 1 ? ", " : "") + std::to_string(v);
-        return out + ")";
-    }
-
-    uint32_t tiles_of(const std::vector<uint32_t>& shape) {
-        uint64_t tiles = 1;
-        for (size_t i = 0; i < shape.size(); ++i) {
-            const uint32_t v = i + 2 < shape.size() ? shape[i] : shape[i] / 32;
-            if (__builtin_mul_overflow(tiles, uint64_t(v), &tiles)) tiles = UINT64_MAX;
-            if (tiles > UINT32_MAX) throw Unsupported("p150a_kernels: the tile count of " + shape_text(shape) + " does not fit into 32 bits");
-        }
-        return static_cast<uint32_t>(tiles);
-    }
-
     tt::DataFormat stored_as(uint32_t tile_bytes) {
         for (const auto f : {tt::DataFormat::Float16_b, tt::DataFormat::Float32, tt::DataFormat::Bfp8_b}) if (tt::tile_size(f) == tile_bytes) return f;
         fail("unknown tile size");
+    }
+
+    std::pair<uint32_t, uint32_t> subblock(uint32_t rows, uint32_t columns) {
+        std::pair<uint32_t, uint32_t> best{1, 1};
+        for (const auto& [h, w] : {std::pair{2u, 2u}, {1u, 4u}, {4u, 1u}, {1u, 3u}, {3u, 1u}, {1u, 2u}, {2u, 1u}}) {
+            if (rows % h == 0 && columns % w == 0 && h * w > best.first * best.second) best = {h, w};
+        }
+        return best;
+    }
+    uint32_t tile_bytes(const TensorInfo& t) {
+        if (t.format == Format::bfp8) return tt::tile_size(tt::DataFormat::Bfp8_b);
+        if (!plain(t.format)) unsupported("only bf16, fp32 and bfp8 tensors");
+        return tt::tile_size(t.format == Format::fp32 ? tt::DataFormat::Float32 : tt::DataFormat::Float16_b);
+    }
+    uint32_t tile_bytes_out(Format f) {
+        if (!plain(f)) unsupported("an output is bf16 or fp32");
+        return tile_bytes({{}, f});
     }
 
     void check_tensors(const std::vector<ttnn::Tensor>& tensors, const std::vector<Expected>& expected) {

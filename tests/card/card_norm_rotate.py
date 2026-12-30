@@ -55,10 +55,12 @@ for rows, heads in ((1088, 24), (4160, 24), (1024, 12), (1120, 48), (4160, 2), (
         both(f"{rows} {heads} {dtype}", rnd(1, rows, heads * 128, k=3), rnd(1, rows, heads * 128, k=1e-3), weight(dtype), c, s)
 # One head: every core needs as many table rows as it has tile rows of x. The largest share that fits in L1 (74 at 110 cores), and one row more, which is refused
 cores = core.grid_key()[0] * core.grid_key()[1]
+empty = lambda *s, dtype: torch.empty(s, dtype=dtype, device="meta")
 for share in range(1, 200):
+    long = 32 * share * cores
     try:
-        core.ops().explain("norm_rotate", [1, share * cores, 1, 1, 0x358637BD], *core.grid_key()[:2], core.BUDGET)
-    except RuntimeError:
+        core.describe(ops.norm_rotate_bwd, *[empty(1, long, 128, dtype=bf)] * 2, empty(128, dtype=torch.float32), *[empty(long, 64, dtype=torch.float32)] * 2, card=core.card())
+    except Unsupported:
         break
 x, d, w, (c, s) = rnd(1, 32 * share * cores, 128, k=3), rnd(1, 32 * share * cores, 128, k=1e-3), weight(torch.float32), tables(32 * share * cores)
 try:

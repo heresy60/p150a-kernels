@@ -12,7 +12,7 @@ from p150a_kernels.autograd import lora as al
 from p150a_kernels.backends import registry
 from p150a_kernels.config import Unsupported
 from p150a_kernels.ops import lora, norm
-from p150a_kernels.runtime import auto, tune
+from p150a_kernels.runtime import auto
 
 n, bad, bf, f32 = 0, [], torch.bfloat16, torch.float32
 gen = torch.Generator().manual_seed(16)
@@ -25,27 +25,34 @@ class Device(str):
 
 
 class Library:
-    """A card that knows the GEMM program and add_cast. With another block size than the stock one the values are off by 3%."""
-    def explain(self, *a):
-        return "plan"
+    """A card that knows the matrix products and add_cast, with the arguments of cpp/bindings/kohakutt/torch_ops.cpp. With another block size than the stock one the values are off by 3%."""
 
-    def launch(self, op, tensors, spec, sizes, dtypes):
-        if op == "add_cast":
-            return [(tensors[0].to(f32) + tensors[1]).to(bf)]
-        head, nts, _, _ = tune._split(spec)
-        at, products = tune.HEAD + 2 + len(nts), spec[tune.HEAD + 1 + len(nts)]
-        outs, xs, ws = [None] * len(nts), tensors[:products], tensors[products:]
-        for i, x in enumerate(xs):
-            _, kt, kb, wide = spec[at: at + 4]
-            at += tune.SEGMENT
-            at += 1 + spec[at]
-            at += 1 + spec[at]
-            for j in range(len(nts)):
-                w = ws[i * len(nts) + j].to(f32)
-                y = x.to(f32) @ (w.t() if head.w_nk else w) * (1 if min(kb, kt) == min(STOCK, kt) else 1 + 2**-5)
-                y = y.to(f32 if wide or products == 1 else bf).to(f32)
-                outs[j] = y if outs[j] is None else outs[j] + y
-        return [y.to(f32 if d == 6 else bf) for y, d in zip(outs, dtypes, strict=True)]
+    @staticmethod
+    def products(sums, rounds, out_dtype, kbs):
+        """sums: for each output its pairs (x, w as it is used)."""
+        outs = []
+        for pairs in sums:
+            y = 0
+            for (x, w), dtype, kb in zip(pairs, rounds, kbs, strict=True):
+                part = x.to(f32) @ w.to(f32) * (1 if min(kb or STOCK, tiles(w)) == min(STOCK, tiles(w)) else 1 + 2**-5)
+                y = y + part.to(dtype).to(f32)
+            outs.append(y.to(out_dtype))
+        return outs, ("gemm", "plan", ""), ""
+
+    def tile_map_gemm(self, xs, w, turned, mapping, order, out_dtype, fidelity, kb, layout, card):
+        return self.products([[(xs[0], w.t() if turned else w)]], [f32], out_dtype or xs[0].dtype, [kb])
+
+    def sum_gemm(self, xs, ws, turned, rounds, kbs, direct, out_dtype, fidelity, layout, card):
+        return self.products([[(x, w.t() if t else w) for x, w, t in zip(xs, ws, turned, strict=True)]], rounds or [x.dtype for x in xs], out_dtype or xs[0].dtype, kbs)
+
+    def multi_gemm(self, x, ws, turned, out_dtype, fidelity, kb, layout, card):
+        return self.products([[(x, w.t() if t else w)] for w, t in zip(ws, turned, strict=True)], [f32], out_dtype or x.dtype, [kb])
+
+    def add_cast(self, y, d, card):
+        return [(y.to(f32) + d).to(y.dtype)], ("add_cast", "plan", ""), ""
+
+
+tiles = lambda w: -(-w.shape[0] // 32)
 
 
 class Backend:

@@ -10,6 +10,7 @@ namespace p150a {
     template <class Request>
     std::shared_ptr<const Plan> remembered(const Request& request, const Card& card, Plan (*make)(const Request&, const Card&)) {
         if (!card.columns || !card.rows || !card.budget) throw BadCall("p150a_kernels: Card needs columns, rows and a budget, not " + std::to_string(card.columns) + ", " + std::to_string(card.rows) + " and " + std::to_string(card.budget));
+        if (uint64_t{card.columns} * card.rows > UINT16_MAX) throw BadCall("p150a_kernels: Card has " + std::to_string(card.columns) + "x" + std::to_string(card.rows) + " cores. The planners count up to 65535");
         struct Refusal {
             bool wrong_call;
             std::string why;

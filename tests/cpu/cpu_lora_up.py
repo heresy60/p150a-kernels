@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../
 import torch
 
 from p150a_kernels.autograd import lora as al
+from p150a_kernels.backends import kohakutt
 from p150a_kernels.config import Unsupported
 from p150a_kernels.ops import lokr as ok
 from p150a_kernels.ops import lora as ol
@@ -16,7 +17,7 @@ bad, bf, f32 = [], torch.bfloat16, torch.float32
 gen = torch.Generator().manual_seed(5)
 launch.grid_key = lambda: ("test",)
 now = ["HiFi2"]
-al.registry.backend = lambda: type("B", (), {"fidelity": staticmethod(lambda: now[0])})
+al.registry.backend = lambda: type("B", (), {"fidelity": staticmethod(lambda: now[0]), "library": staticmethod(kohakutt.library)})  # the library knows the fidelities in which the kernels were tested
 
 
 def check(name, good, note=""):

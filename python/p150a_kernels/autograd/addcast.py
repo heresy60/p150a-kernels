@@ -1,7 +1,7 @@
 """Gradient of add."""
 import torch
 
-from ..ops.addcast import add, usable  # noqa: F401
+from ..ops.addcast import add  # noqa: F401
 
 
 class AddCast(torch.autograd.Function):

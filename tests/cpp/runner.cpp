@@ -7,17 +7,23 @@ using namespace test;
 namespace {
     constexpr auto bf = Format::bf16, fp = Format::fp32;
 
-    // The conversion through the registers changes nothing but nan, -0 and tiny values: below 3e-36, and to fp32 below 3e-35. On the card the stock one gives the same bits for all 65,536 patterns
+    // The conversion through the registers changes nothing but nan, -0 and tiny values: below 2^-118 (3e-36), and to fp32 below 3e-35. A nan may become inf, and a tiny value does not get above the limit. On the card the stock one gives the same bits for all 65,536 patterns
     void same_values(const std::string& name, const std::vector<uint32_t>& got, const std::vector<uint32_t>& want_wide, bool wide) {
         size_t wrong = 0, odd = 0;
+        std::string first;
         for (size_t i = 0; i < want_wide.size() && i < got.size(); ++i) {
             const uint32_t g = wide ? got[i] : got[i] << 16, w = want_wide[i];
-            float value;
-            std::memcpy(&value, &w, 4);
+            const float value = std::bit_cast<float>(w), seen = std::bit_cast<float>(g), tiny = wide ? 3e-35f : 0x1p-118f;
             if (g == w) continue;
-            (std::isnan(value) || w == 0x80000000 || std::abs(value) < (wide ? 3e-35f : 3e-36f) ? odd : wrong) += 1;
+            const bool known = std::isnan(value) ? !std::isfinite(seen) : std::abs(value) < tiny && std::abs(seen) <= tiny;
+            ++(known ? odd : wrong);
+            if (!known && first.empty()) {
+                char text[48];
+                std::snprintf(text, sizeof text, ", the first %08x -> %08x", w, g);
+                first = text;
+            }
         }
-        check(name, got.size() == want_wide.size() && !wrong, std::to_string(wrong) + " wrong, " + std::to_string(odd) + " of nan, -0 and tiny values changed");
+        check(name, got.size() == want_wide.size() && !wrong, std::to_string(wrong) + " wrong, " + std::to_string(odd) + " of nan, -0 and tiny values changed" + first);
     }
 
     void values() {
@@ -42,8 +48,7 @@ namespace {
     void several_outputs() {
         {   // LoRA up, backward: dH = G B^T, dB = H^T G
             const Mat g = whole(256 * 128, 3), h = whole(256 * 32, 3), b = whole(32 * 128, 3);
-            const auto p = plan_of("lora_up_bwd", {3, 8, 4, 1, 2048, 4096, 4096, 0, 0}, {{{256, 128}, bf}, {{256, 32}, fp}, {{32, 128}, fp}}, {{{256, 32}, fp}, {{32, 128}, fp}});
-            const auto out = run(p, {up(g, {256, 128}, false), up(h, {256, 32}, true), up(b, {32, 128}, true)});
+            const auto out = lora_up_bwd(up(g, {256, 128}, false), up(h, {256, 32}, true), {up(b, {32, 128}, true)}, Fidelity::HiFi4);
             if (check("lora_up_bwd has two outputs", out.size() == 2)) {
                 exact("lora_up_bwd dH", out[0], mul(g, turn(b, 32, 128), 256, 128, 32));
                 exact("lora_up_bwd dB", out[1], mul(turn(h, 256, 32), g, 32, 256, 128));
@@ -54,13 +59,10 @@ namespace {
             const Mat d = whole(T * c, 3), z = whole(T * c, 3), a = whole(c, 3);
             Mat da(T * c), dz(c), all(c);
             for (uint32_t i = 0; i < T; ++i) for (uint32_t j = 0; j < c; ++j) da[i * c + j] = d[i * c + j] * a[j], dz[j] += d[i * c + j] * z[i * c + j], all[j] += d[i * c + j];
-            for (const uint32_t shift : {1u, 0u}) {   // two device programs
-                std::vector<p150a::TensorInfo> outputs = {{{T, c}, bf}, {{1, c}, bf}};
-                if (shift) outputs.push_back({{1, c}, bf});
-                const auto p = plan_of("scale_bwd", {T / 32, c / 32, shift, 0}, {{{T, c}, bf}, {{T, c}, bf}, {{1, c}, bf}}, outputs);
-                const auto out = run(p, {up(d, {T, c}, false), up(z, {T, c}, false), up(a, {1, c}, false)});
+            for (const bool shift : {true, false}) {   // two device programs
+                const auto out = scale_bwd(up(d, {T, c}, false), up(z, {T, c}, false), up(a, {1, c}, false), shift);
                 const std::string name = "scale_bwd with " + std::to_string(c / 32) + " columns" + (shift ? " " : ", no shift, ");
-                if (!check(name + "number of outputs", out.size() == 2 + shift)) continue;
+                if (!check(name + "number of outputs", out.size() == (shift ? 3 : 2))) continue;
                 exact(name + "d * a", out[0], da), exact(name + "sum d * z", out[1], dz);
                 if (shift) exact(name + "sum d", out[2], all);
             }
@@ -73,8 +75,7 @@ namespace {
                 const double u = w1[q] * g[i * 2 * R + k] + w1[2 + q] * g[i * 2 * R + R + k];
                 for (uint32_t j = 0; j < S; ++j) dx[i * 2 * S + q * S + j] += u * w2[j * R + k], dw[j * R + k] += x[i * 2 * S + q * S + j] * u;
             }
-            const auto p = plan_of("lokr_fused", {3, T / 32, 2, 2, R / 32, S / 32, 1, 2048, 2048, 4096, 0, 0, -1}, {{{T, 2 * R}, bf}, {{T, 2 * S}, bf}, {{2, 2}, fp}, {{S, R}, fp}}, {{{T, 2 * S}, fp}, {{S, R}, fp}});
-            const auto out = run(p, {up(g, {T, 2 * R}, false), up(x, {T, 2 * S}, false), up(w1, {2, 2}, true), up(w2, {S, R}, true)});
+            const auto out = lokr_fused(up(g, {T, 2 * R}, false), up(x, {T, 2 * S}, false), up(w1, {2, 2}, true), {up(w2, {S, R}, true)}, Fidelity::HiFi4, fp);
             if (check("lokr_fused has two outputs", out.size() == 2)) exact("lokr_fused dX", out[0], dx), exact("lokr_fused dW2", out[1], dw);
         }
     }
@@ -103,7 +104,7 @@ namespace {
         owner.deallocate(true);
         const auto small = TensorSpec(ttnn::Shape({64, 64}), TensorLayout(bf16, PageConfig(Layout::TILE, Tile({16, 32})), MemoryConfig(TensorMemoryLayout::INTERLEAVED, BufferType::DRAM)));
         Card bigger = card, other = card;
-        bigger.columns = 12, bigger.rows = 10, other.chip = "next";
+        ++bigger.columns, other.chip = "next";
         struct Case { std::string name; std::shared_ptr<const Plan> plan; std::vector<ttnn::Tensor> inputs; std::string says; };
         const std::vector<Case> cases{
             {"no input", p, {}, "0 inputs"},
@@ -119,13 +120,14 @@ namespace {
             {"a tensor in L1", p, {place(spec_of({64, 64}, bf16, Layout::TILE, BufferType::L1))}, "DRAM"},
             {"a tensor in rows", p, {place(spec_of({64, 64}, bf16, Layout::ROW_MAJOR))}, "tiles"},
             {"tiles of another size", p, {place(small)}, "32x32"},
-            {"a plan for another grid", plan(wanted(64), bigger), {good}, "12x10"},
+            {"a plan for another grid", plan(wanted(64), bigger), {good}, std::to_string(bigger.columns) + "x" + std::to_string(bigger.rows)},
             {"a plan for another chip", plan(wanted(64), other), {good}, "next"}
         };
         for (const auto& c : cases) {
             const auto known = entries();
+            const auto built = stats();  // counts the programs that were built, also those that the cache already has
             refused<BadCall>(c.name, [&] { run(*c.plan, c.inputs); }, c.says);
-            check(c.name + ": nothing was started", entries() == known);
+            check(c.name + ": nothing was started", entries() == known && stats() == built);
         }
         refused<BadCall>("retile of a tensor on the host", [&] { retile(ttnn::Tensor::from_vector(plain, spec_of({64, 64}, bf16)), {64, 64}, fp); }, "not on the card");
         refused<BadCall>("retile of a released tensor", [&] { retile(gone, {64, 64}, fp); }, "not on the card");
@@ -133,7 +135,9 @@ namespace {
         refused<BadCall>("retile of a view of a released tensor", [&] { retile(view, {64, 64}, fp); }, "not on the card");
         refused<BadCall>("the format of an empty tensor", [&] { info_of(ttnn::Tensor()); }, "empty");
         refused<Unsupported>("retile of 63 rows", [&] { retile(ttnn::Tensor::from_vector(std::vector<bfloat16>(63 * 64), spec_of({63, 64}, bf16), device.get()), {64, 64}, fp); }, "multiples of 32");
-        refused<Unsupported>("whole numbers have no Format", [&] { info_of(ttnn::Tensor::from_vector(std::vector<uint32_t>(64 * 64), spec_of({64, 64}, DataType::UINT32), device.get())); }, "bf16, fp32 and bfp8");
+        const auto integers = ttnn::Tensor::from_vector(std::vector<uint32_t>(64 * 64), spec_of({64, 64}, DataType::UINT32), device.get());
+        check("the format of whole numbers", info_of(integers).format == Format::other);
+        refused<Unsupported>("retile of whole numbers", [&] { retile(integers, {64, 64}, fp); }, "only bf16 and fp32");
 
         Card roomy = card;
         roomy.budget = 700000;

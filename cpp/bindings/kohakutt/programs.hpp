@@ -1,14 +1,20 @@
 // What torch_ops.cpp needs of the device side. Standard types only: headers of TT-Metal and of torch never meet in one file.
 #pragma once
 #include <string>
+#include <vector>
 
 #include "p150a/requests.hpp"
 
 namespace p150a {
-    // The open card: chip and grid from the device, the measured budget of the chip.
+    // A plan without its program
+    struct Planned {
+        std::string name, text, tuning;
+        std::vector<TensorInfo> inputs, outputs;
+    };
+    // The card that Kohaku-TT has open, with the measured budget of its chip.
     Card open_card();
-    // Plans the request, registers the program with Kohaku-TT the first time, and returns its name there. Throws Unsupported or BadCall.
-    std::string prepare(const RetileRequest& request, const Card& card);
-    // Name and layout of the plan, as text. Needs no card.
-    std::string describe(const RetileRequest& request, const Card& card);
+    // The plan of a request for a card that need not exist. Throws Unsupported or BadCall.
+    Planned describe(const Request& request, const Card& card);
+    // The same for the open card. Registers the program with Kohaku-TT the first time.
+    Planned prepare(const Request& request);
 }  // namespace p150a

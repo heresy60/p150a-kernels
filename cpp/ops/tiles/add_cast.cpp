@@ -1,5 +1,7 @@
 // add_cast: y (bf16) + d (fp32) -> bf16, tile by tile. Adds a small fp32 output (of an adapter) to a large bf16 one.
 // Both are unpacked into fp32 registers, added and rounded to bf16 once. The stock path converts d to bf16 first and so rounds twice.
+#include "p150a/remember.hpp"
+#include "p150a/run.hpp"
 #include "p150a/tiles.hpp"
 
 #include <sstream>
@@ -9,36 +11,21 @@ namespace p150a {
         using namespace tt::tt_metal;
         constexpr uint32_t cb_y = 0, cb_d = 1, cb_out = 16, batch = 2, depth = 4, least = 4;  // The registers hold 4 fp32 tiles: 2 of y and 2 of d
         constexpr auto small = tt::DataFormat::Float16_b, wide = tt::DataFormat::Float32;
-        // Configuration: tile count
         struct AddCast {
             uint32_t tiles;
             Split split;
             uint32_t l1;
         };
-        AddCast plan(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Reader r{spec};
-            AddCast p{};
-            p.tiles = r.u();
-            r.end();
-            p.split = split_units(p.tiles, least, gx * gy);
-            p.l1 = batch * depth * (2 * tt::tile_size(small) + tt::tile_size(wide));
-            if (p.l1 > budget) fail("no plan fits in L1");
-            return p;
-        }
-        std::string text(const AddCast& p, uint32_t gx, uint32_t gy) {
+        std::string text(const AddCast& p, const Card& card) {
             std::ostringstream o;
-            o << "add_cast device " << gx << "x" << gy << " cores " << p.split.cores << " tiles " << p.split.base << "+" << p.split.extra << " cb " << p.l1;
+            o << "add_cast" << device_text(card) << p.split.cores << " tiles " << p.split.base << "+" << p.split.extra << " cb " << p.l1;
             return o.str();
         }
-        std::string explain(const Spec& s, uint32_t gx, uint32_t gy, uint32_t b) { return text(plan(s, gx, gy, b), gx, gy); }
 
         // Tensors: y, d, output
-        ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
-            const Topology topo(t.at(0));
-            const AddCast p = plan(spec, topo.gx, topo.gy, budget());
-            plan_text = text(p, topo.gx, topo.gy);
+        ProgramDescriptor build(const AddCast& p, uint32_t gx, const std::vector<ttnn::Tensor>& t) {
             check_tensors(t, {{small, p.tiles}, {wide, p.tiles}, {small, p.tiles}});
-            const Placed on = place(p.split, topo.gx);
+            const Placed on = place(p.split, gx);
             ProgramDescriptor desc;
             add_cb(desc, on.all, cb_y, batch * depth, small), add_cb(desc, on.all, cb_d, batch * depth, wide), add_cb(desc, on.all, cb_out, batch * depth, small);
             const auto address = [&](size_t i) { return static_cast<uint32_t>(t[i].buffer()->address()); };
@@ -52,6 +39,22 @@ namespace p150a {
             desc.kernels.push_back(k);
             return desc;
         }
-        const bool registered = add_op("add_cast", build, explain);
+
+        Plan make(const AddCastRequest& r, const Card& card) {
+            if (r.y.format != Format::bf16 || r.d.format != Format::fp32 || r.y.shape != r.d.shape || !elements(r.y.shape) || !whole_tiles(r.y.shape)) {
+                unsupported("add_cast: y in bf16 and d in fp32 of one shape, with last two dimensions that are multiples of 32, not " + shape_text(r.y.shape) + " and " + shape_text(r.d.shape));
+            }
+            AddCast p{tile_total(elements(r.y.shape) / 1024), {}, batch * depth * (2 * tt::tile_size(small) + tt::tile_size(wide))};
+            p.split = split_units(p.tiles, least, card.columns * card.rows);
+            if (p.l1 > card.budget) unsupported("add_cast: no plan fits in L1");
+            return planned(card, "add_cast", {p.tiles}, text(p, card), {r.y, r.d}, {r.y}, [p, gx = card.columns](const std::vector<ttnn::Tensor>& t) { return build(p, gx, t); });
+        }
     }  // namespace
+
+    std::shared_ptr<const Plan> plan(const AddCastRequest& request, const Card& card) { return remembered(request, card, make); }
+
+    ttnn::Tensor add_cast(const ttnn::Tensor& y, const ttnn::Tensor& d) {
+        const Card card = card_of(y);
+        return run(*plan(AddCastRequest{info_of(y), info_of(d)}, card), {y, d}).at(0);
+    }
 }  // namespace p150a

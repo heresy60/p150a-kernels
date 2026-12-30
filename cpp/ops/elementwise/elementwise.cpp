@@ -1,5 +1,6 @@
 // silu_bwd, gated_add, gate, swiglu and modulate, with the backward of gate and swiglu: several element-wise steps on bf16 tensors of one shape in one program. Each step rounds as in the stock operations; only the trips of intermediates to DRAM are gone.
-#include "p150a/program.hpp"
+#include "p150a/remember.hpp"
+#include "p150a/run.hpp"
 #include "p150a/tiles.hpp"
 
 #include <bit>
@@ -10,53 +11,25 @@ namespace p150a {
         using namespace tt::tt_metal;
         using Args = std::vector<uint32_t>;
         struct Pattern {
-            const char* name;
             uint32_t inputs, vectors, outputs;  // vectors: [1, C] inputs used for every row. Tiles that hold only the first row are broadcast on the card
+            uint32_t way;  // the faster one (tests/card/card_elementwise.py). gated_add: the one that rounds like the stock sum
         };
-        // Same order as the PATTERN numbers of the compute kernel.
-        //   silu_bwd(G, x)  swiglu(u, v)  swiglu_bwd(G, u, v) -> du, dv  gate(y, z) = y * sigmoid(z)  gate_bwd(G, y, z) -> dy, dz
-        //   gated_add(h, z; g) = h + g * z  modulate(n; a, b) = a * n + b
-        constexpr Pattern patterns[] = {{"silu_bwd", 2, 0, 1}, {"swiglu", 2, 0, 1}, {"swiglu_bwd", 3, 0, 2}, {"gate", 2, 0, 1}, {"gate_bwd", 3, 0, 2}, {"gated_add", 2, 1, 1}, {"modulate", 1, 2, 1}};
-        constexpr uint32_t depth = 4, cb_one = 3, cb_vector = 4, cb_out = 16, modulate = 6;
-        // Configuration: formula, tile count, block (0 = automatic), way, wanted outputs (bits), width in tiles (with vector inputs)
-        //   Way 0 calls the device functions of the stock operations one after another. Way 1 computes the same values in one SFPU function. Only gated_add differs there: way 1 rounds the sum once, to nearest even (elementwise_row_compute.cpp)
+        // In the order of enum Elementwise and of the PATTERN numbers of the compute kernel.
+        constexpr Pattern patterns[] = {{2, 0, 1, 1}, {2, 0, 1, 0}, {3, 0, 2, 1}, {2, 0, 1, 0}, {3, 0, 2, 0}, {2, 1, 1, 0}, {1, 2, 1, 1}};
+        static_assert(std::size(patterns) == elementwise_names.size());
+        constexpr uint32_t depth = 4, cb_one = 3, cb_vector = 4, cb_out = 16, modulate = uint32_t(Elementwise::modulate);
+        // Way 0 calls the device functions of the stock operations one after another. Way 1 computes the same values in one SFPU function. Only gated_add differs there: way 1 rounds the sum once, to nearest even (elementwise_row_compute.cpp)
         struct Each {
-            uint32_t id, tiles, block, way, need, width, cores, base, extra, rows, columns, l1;
+            uint32_t id, tiles, block, way, need, width, cores, base, extra, rows, columns, l1;  // need: one bit for each wanted output. width in tiles, 0 without vectors
         };
-        Each plan(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Reader r{spec};
-            Each e{};
-            e.id = r.u(), e.tiles = r.u(), e.block = r.u(), e.way = r.u(), e.need = r.u(), e.width = r.u();
-            r.end();
-            if (e.id >= std::size(patterns) || !e.tiles || e.way > 1) fail("unknown configuration");
-            const Pattern& p = patterns[e.id];
-            if (!e.need || e.need >> p.outputs) fail("wanted outputs do not match");
-            if (p.vectors ? !e.width || e.tiles % e.width : e.width != 0) fail("width does not match");
-            if (!e.block) e.block = 8;
-            e.cores = std::min(gx * gy, ceil_div(e.tiles, 4u)), e.base = e.tiles / e.cores, e.extra = e.tiles % e.cores;
-            if (p.vectors) {  // Split down the columns like the stock operations, so each core reads only a few vector tiles
-                e.rows = e.tiles / e.width;
-                for (uint32_t i = 0, at = 0; i < e.cores; ++i) {
-                    const uint32_t n = e.base + (i < e.extra ? 1 : 0);
-                    e.columns = std::max(e.columns, (at + n - 1) / e.rows - at / e.rows + 1), at += n;
-                }
-            }
-            e.l1 = ((p.inputs + p.outputs) * depth * e.block + 1 + p.vectors * e.columns) * 2048;
-            if (e.l1 > budget) fail("no plan fits in L1");
-            return e;
-        }
-        std::string text(const Each& e, uint32_t gx, uint32_t gy) {
+        std::string text(const Each& e, const Card& card) {
             std::ostringstream o;
-            o << patterns[e.id].name << " device " << gx << "x" << gy << " cores " << e.cores << " tiles " << e.base << "+" << (e.extra ? 1 : 0) << " block " << e.block << " way " << e.way << " need "
+            o << elementwise_names[e.id] << device_text(card) << e.cores << " tiles " << e.base << "+" << (e.extra ? 1 : 0) << " block " << e.block << " way " << e.way << " need "
               << e.need << (e.width ? " width " + std::to_string(e.width) + " columns/core " + std::to_string(e.columns) : "") << " cb " << e.l1;
             return o.str();
         }
-        std::string explain(const Spec& s, uint32_t gx, uint32_t gy, uint32_t b) { return text(plan(s, gx, gy, b), gx, gy); }
 
-        ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
-            const Topology topo(t.at(0));
-            const Each e = plan(spec, topo.gx, topo.gy, budget());
-            plan_text = text(e, topo.gx, topo.gy);
+        ProgramDescriptor build(const Each& e, uint32_t gx, const std::vector<ttnn::Tensor>& t) {
             const Pattern& p = patterns[e.id];
             const auto bf16 = tt::DataFormat::Float16_b;
             const uint32_t given = p.inputs + p.vectors;
@@ -67,7 +40,7 @@ namespace p150a {
             KernelDescriptor::RuntimeArgs dm, cp;
             for (uint32_t i = 0, at = 0; i < e.cores; ++i) {
                 const uint32_t n = e.base + (i < e.extra ? 1 : 0);
-                const CoreCoord c(i % topo.gx, i / topo.gx);
+                const CoreCoord c(i % gx, i / gx);
                 cores.emplace_back(c, c), dm.push_back({c, Args{at, n}}), cp.push_back({c, Args{n, e.rows ? at % e.rows : 0}});
                 at += n;
             }
@@ -91,6 +64,50 @@ namespace p150a {
             desc.kernels.push_back(k);
             return desc;
         }
-        const bool registered = add_op("elementwise", build, explain);
+
+        Plan make(const ElementwiseRequest& r, const Card& card) {
+            if (size_t(r.formula) >= std::size(patterns)) bad_call("elementwise: unknown formula");
+            const Pattern& p = patterns[size_t(r.formula)];
+            const std::string name = elementwise_names[size_t(r.formula)];
+            if (r.inputs.size() != p.inputs || r.vectors.size() != p.vectors) bad_call(name + ": " + std::to_string(p.inputs) + " inputs and " + std::to_string(p.vectors) + " vectors");
+            const Shape& a = r.inputs[0].shape;
+            std::vector<TensorInfo> inputs = r.inputs;
+            inputs.insert(inputs.end(), r.vectors.begin(), r.vectors.end());
+            for (const auto& t : inputs) if (t.format != Format::bf16) unsupported(name + ": only bf16");
+            for (const auto& t : r.inputs) if (a.size() < 2 || !elements(a) || t.shape != a) unsupported(name + ": only tensors of the same shape with at least 2 dimensions");
+            for (const auto& v : r.vectors) if (!is_vector(v.shape, a.back())) unsupported(name + ": a vector may only have its last dimension");
+            if (r.formula == Elementwise::modulate && a.end()[-2] % 32) unsupported("modulate: rows are not a multiple of 32");  // adding b makes the unused rows of a tile non-zero
+            Each e{};
+            e.id = uint32_t(r.formula), e.way = r.way.value_or(p.way), e.need = uint32_t{r.first} | uint32_t{r.second && p.outputs > 1} << 1;
+            if (e.way > 1) unsupported(name + ": way 0 or 1");
+            if (!e.need) unsupported(name + ": no output is wanted");
+            const uint32_t width = tiles_across(a.back());
+            e.tiles = tile_total(times(rows_of(a), width)), e.block = r.block ? r.block : 8;
+            e.cores = std::min(card.columns * card.rows, ceil_div(e.tiles, 4u)), e.base = e.tiles / e.cores, e.extra = e.tiles % e.cores;
+            if (p.vectors) {  // Split down the columns like the stock operations, so each core reads only a few vector tiles
+                e.width = width, e.rows = e.tiles / width;
+                for (uint32_t i = 0, at = 0; i < e.cores; ++i) {
+                    const uint32_t n = e.base + (i < e.extra ? 1 : 0);
+                    e.columns = std::max(e.columns, (at + n - 1) / e.rows - at / e.rows + 1), at += n;
+                }
+            }
+            const uint64_t l1 = ((p.inputs + p.outputs) * depth * uint64_t{e.block} + 1 + uint64_t{p.vectors} * e.columns) * 2048;
+            if (l1 > card.budget) unsupported(name + ": no plan fits in L1");
+            e.l1 = static_cast<uint32_t>(l1);
+            return planned(card, "elementwise", {e.id, e.tiles, r.block, e.way, e.need, e.width}, text(e, card), inputs, std::vector<TensorInfo>(std::popcount(e.need), r.inputs[0]),
+                [e, gx = card.columns](const std::vector<ttnn::Tensor>& t) { return build(e, gx, t); });
+        }
     }  // namespace
+
+    std::shared_ptr<const Plan> plan(const ElementwiseRequest& request, const Card& card) { return remembered(request, card, make); }
+
+    std::vector<ttnn::Tensor> elementwise(Elementwise formula, const std::vector<ttnn::Tensor>& inputs, const std::vector<ttnn::Tensor>& vectors, bool first, bool second) {
+        ElementwiseRequest r{formula, {}, {}, first, second};
+        for (const auto& t : inputs) r.inputs.push_back(info_of(t));
+        for (const auto& t : vectors) r.vectors.push_back(info_of(t));
+        std::vector<ttnn::Tensor> all = inputs;
+        all.insert(all.end(), vectors.begin(), vectors.end());
+        const Card card = card_of(all.empty() ? ttnn::Tensor() : all[0]);
+        return run(*plan(r, card), all);
+    }
 }  // namespace p150a

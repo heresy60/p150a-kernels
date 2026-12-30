@@ -10,7 +10,7 @@ Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 �
 
 **0.3.2까지의 버전을 쓰고 있다면 업데이트하세요.** LoKr 학습 중에 드물게 카드가 멈출 수 있습니다. [한계](#한계)에 적었습니다.
 
-구조: [docs/architecture.ko.md](docs/architecture.ko.md)
+구조: [docs/architecture.ko.md](docs/architecture.ko.md). 어떤 호출이 어떤 기울기를 주는지: [docs/forward-backward.ko.md](docs/forward-backward.ko.md)
 
 ## 학습 1스텝
 

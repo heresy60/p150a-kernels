@@ -90,6 +90,10 @@ for heads, length in ((4, 96), (6, 333)):
         check(f"join_heads {heads} {length} {dtype}", torch.equal(ops.join_heads(h, dtype).cpu(), c))
 hidden = torch.zeros(96, dtype=torch.bool, device=dev)
 check("nothing may be looked at: all gradients are 0", not any(t.cpu().any() for t in ops.attention_backward(*(x.to(dev) for x in inputs(4, 4, 96)), keys=hidden)))
+for name in ("-inf", "nan"):  # with one lap also if the forward gave a softmax over nothing
+    some = [x.to(dev, torch.bfloat16) for x in inputs(4, 4, 96)]
+    grads = ring.ordinary(*some, torch.full_like(some[1], float("nan")), torch.full((4, 96), float(name), device=dev), keys=hidden, fidelity="HiFi2")
+    check(f"nothing may be looked at, one lap, lse {name}: all gradients are 0", all((t.cpu() == 0).all() for t in grads))
 if "time" in sys.argv[1:]:
     with kohakutt.numerics(fidelity="HiFi4"):
         for heads, kv, chunk in ((24, 24, 8), (48, 12, 4)):

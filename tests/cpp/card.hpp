@@ -1,5 +1,6 @@
 // Opening the device and moving values for the C++ tests. Only the simulator, or the real card if P150A_TEST_CARD=1.
 #pragma once
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -9,9 +10,8 @@
 #include <tt-metalium/distributed.hpp>
 
 #include "check.hpp"
-#include "p150a/program.hpp"
-#include "p150a/registry.hpp"
 #include "p150a/run.hpp"
+#include "p150a/stats.hpp"
 #include "ttnn/tensor/tensor_ops.hpp"
 
 namespace test {
@@ -99,12 +99,5 @@ namespace test {
         size_t wrong = 0, filled = 0;
         for (size_t i = 0; i < std::min(g.size(), want.size()); ++i) wrong += g[i] != want[i], filled += want[i] != 0;
         check(name, g.size() == want.size() && filled && !wrong, std::to_string(wrong) + " of " + std::to_string(want.size()) + " values differ");
-    }
-
-    // A plan of a kernel that has no named request yet
-    inline p150a::Plan plan_of(const std::string& op, const p150a::Spec& spec, std::vector<p150a::TensorInfo> inputs, std::vector<p150a::TensorInfo> outputs) {
-        const auto card = p150a::card_of(*device);
-        p150a::set_budget(card.budget);  // these kernels still take it from there
-        return {card, p150a::name_of(op, spec), "", std::move(inputs), std::move(outputs), p150a::program(op, spec)};
     }
 }  // namespace test

@@ -36,9 +36,9 @@ try:  # the DSL versions: every module makes its operation in _op
         m._op = (lambda make: lambda *a: counted(make(*a), "kernel"))(m._op)
     version = "DSL"
 except ImportError:
-    core.launch, version = counted(core.launch, "kernel"), "C++"
-    if hasattr(core, "call"):  # the entry of kernels with a named request
-        core.call = counted(core.call, "kernel")
+    version = "C++"
+    for entry in {"launch", "call"} & set(vars(core)):  # up to version 0.5.0 launch started the programs
+        setattr(core, entry, counted(getattr(core, entry), "kernel"))
 
 
 def case(name, f):

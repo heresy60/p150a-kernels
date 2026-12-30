@@ -8,7 +8,6 @@ from ..config import Unsupported
 from ..reference import lora as reference
 from ..runtime import auto
 from ..runtime import launch as core
-from ..runtime.launch import plain
 from . import gemm
 
 
@@ -17,21 +16,13 @@ def lora_up_bwd(g, h, b_rn, *, scale=1.0, mode="strict", fidelity=None, block=0)
     """dH = g @ B^T, dB = h^T @ g. g [.., M, N], h [.., M, r], B [r, N] -> (dH [.., M, r], dB [r, N]) fp32.
     If B is a transposed view of [N, r] storage (F.linear(h, B)), it computes g^T @ h in the order of the stock autograd and views it transposed.
     scale must be 1 (if the stock version scales g first, pass the scaled g)."""
-    r, n = b_rn.shape
-    if g.shape[-1] != n or h.shape[-1] != r or g.shape[:-1] != h.shape[:-1] or g.dim() < 2:
-        raise ValueError(f"shapes do not match: g {tuple(g.shape)}, h {tuple(h.shape)}, B {tuple(b_rn.shape)}")
     if mode == "reference":
         return reference.up_bwd(g, h, b_rn, scale)
     if scale != 1:
         raise Unsupported("scale must be 1")
-    if n % 32 or g.shape[-2] % 32:  # the padding columns of r only touch the padding columns of dH and padding rows of dB, so any r works
-        raise Unsupported("M and N must be multiples of 32")
-    g, h = plain(g), plain(h)
-    b, nr = gemm._weight(b_rn, r)
-    spec = [core.FIDELITY[core.fidelity(fidelity, "lora")], g.numel() // 32 // n, n // 32, core.tiles(r), core.tile_bytes(g), core.tile_bytes(h), core.tile_bytes(b), block, int(nr)]
-    sizes = [h.dim(), *h.shape, 2, *((n, r) if nr else (r, n))]
-    dh, db = core.launch("lora_up_bwd", [g, h, b], spec, sizes, [core.SCALAR[torch.float32]] * 2)
-    return dh, db.t() if nr else db
+    b, turned = gemm._weight(b_rn)
+    dh, db = core.call("lora_up_bwd", g, h, b, turned, core.fidelity(fidelity), block)
+    return dh, db.t() if turned else db
 
 
 def lora_up_bwd_separate(g, h, b_rn, *, kb=0, fidelity=None):

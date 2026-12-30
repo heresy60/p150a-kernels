@@ -2,6 +2,8 @@
 // out = R(bf16(x * r * w)) with r = 1 / sqrt(mean(x^2) + eps) and R(y) = y*cos + S(y)*sin, S swaps the two halves. The tables come as halves, (L, 64) each: cos = [c, c], sin = [-s, s].
 // A head is 4 tiles wide and a tile row of a head needs nothing from any other one. Such a group of 4 tiles is the unit of work, and tile i of x goes to tile i of the output.
 // The tables are the same for every head, so each core keeps the few table rows that its groups need. How many is a run-time value, so sizes that need another number share the compiled kernels.
+#include "p150a/remember.hpp"
+#include "p150a/run.hpp"
 #include "p150a/tiles.hpp"
 
 #include <bit>
@@ -13,7 +15,6 @@ namespace p150a {
         using namespace tt::tt_metal;
         constexpr uint32_t cb_x = 0, cb_d = 1, cb_cos = 2, cb_sin = 3, cb_weight = 4, cb_root = 5, cb_weight2 = 6, cb_grad = 7, cb_sum = 8, cb_out = 16, group = 4, depth = 3;
         constexpr auto small = tt::DataFormat::Float16_b, wide = tt::DataFormat::Float32;
-        // Configuration: backward, number of groups, heads, format of the weight (0 = bf16, 1 = fp32), eps (bits of the fp32 value)
         struct NormRotate {
             bool backward;
             uint32_t groups, heads, tiles, table_rows;
@@ -33,52 +34,20 @@ namespace p150a {
             if (p.backward) all.insert(all.end(), {{cb_d, group * depth, small}, {cb_grad, group, wide}, {cb_sum, 1, wide}});
             return all;
         }
-        NormRotate plan(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Reader r{spec};
-            NormRotate p{};
-            const uint32_t backward = r.u();
-            p.backward = backward, p.groups = r.u(), p.heads = r.u();
-            const uint32_t weight = r.u();
-            p.weight = weight ? wide : small, p.eps = std::bit_cast<float>(r.u());
-            r.end();
-            if (backward > 1 || weight > 1 || !p.heads || p.groups % p.heads || !std::isfinite(p.eps)) fail("unknown configuration");
-            p.tiles = tile_total(uint64_t{p.groups} * group), p.table_rows = p.groups / p.heads;
-            p.split = split_units(p.groups, 1, gx * gy);
-            // The largest share of a core, starting anywhere within a row of heads
-            const uint64_t share = uint64_t{p.split.base} + (p.split.extra ? 1 : 0);
-            p.rows = static_cast<uint32_t>(std::min<uint64_t>((share + p.heads - 2) / p.heads + 1, p.table_rows));
-            uint64_t l1 = 0;
-            for (const auto& b : buffers(p)) l1 += uint64_t{b.tiles} * tt::tile_size(b.format);
-            if (l1 > budget) fail("no plan fits in L1");
-            p.l1 = static_cast<uint32_t>(l1);
-            return p;
-        }
-        std::string text(const NormRotate& p, uint32_t gx, uint32_t gy) {
+        std::string text(const NormRotate& p, const Card& card) {
             std::ostringstream o;
-            o << (p.backward ? "norm_rotate_bwd" : "norm_rotate") << " device " << gx << "x" << gy << " cores " << p.split.cores << " groups " << p.split.base << "+" << p.split.extra << " heads " << p.heads << " table rows " << p.rows
+            o << (p.backward ? "norm_rotate_bwd" : "norm_rotate") << device_text(card) << p.split.cores << " groups " << p.split.base << "+" << p.split.extra << " heads " << p.heads << " table rows " << p.rows
               << " weight " << (p.weight == wide ? "fp32" : "bf16") << " eps " << p.eps << " cb " << p.l1;
-            return o.str();
-        }
-        std::string explain(const Spec& s, uint32_t gx, uint32_t gy, uint32_t b) { return text(plan(s, gx, gy, b), gx, gy); }
-
-        std::string literal(float v) {  // exact
-            std::ostringstream o;
-            o << std::hexfloat << v << "f";
             return o.str();
         }
 
         // Tensors: x, weight, cos, sin, output or x, weight, cos, sin, d, output
-        ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
-            const Topology topo(t.at(0));
-            const NormRotate p = plan(spec, topo.gx, topo.gy, budget());
-            plan_text = text(p, topo.gx, topo.gy);
+        ProgramDescriptor build(const NormRotate& p, uint32_t gx, const std::vector<ttnn::Tensor>& t) {
             const Expected whole{small, p.tiles}, table{wide, uint64_t{p.table_rows} * 2};
             std::vector<Expected> expected{whole, {p.weight, 4}, table, table, whole};
             if (p.backward) expected.push_back(whole);
             check_tensors(t, expected);
-            const auto width = [&](size_t i) { return static_cast<uint64_t>(t[i].logical_shape()[-1]); };
-            if (width(0) != uint64_t{p.heads} * 128 || width(1) != 128 || width(2) != 64 || width(3) != 64 || width(4) != width(0) || width(t.size() - 1) != width(0)) fail("width differs from the configuration");
-            const Placed on = place(p.split, topo.gx);
+            const Placed on = place(p.split, gx);
             ProgramDescriptor desc;
             for (const auto& b : buffers(p)) add_cb(desc, on.all, b.cb, b.tiles, b.format);
             const auto address = [&](size_t i) { return static_cast<uint32_t>(t[i].buffer()->address()); };
@@ -101,6 +70,42 @@ namespace p150a {
             desc.kernels.push_back(k);
             return desc;
         }
-        const bool registered = add_op("norm_rotate", build, explain);
+
+        Plan make(const NormRotateRequest& r, const Card& card) {
+            constexpr uint32_t head = group * 32;
+            const Shape& x = r.x.shape;
+            if (r.x.format != Format::bf16 || (r.d && r.d->format != Format::bf16)) unsupported("norm_rotate: x and its gradient in bf16");
+            if (!elements(x) || !whole_tiles(x, head) || elements(x) != times(x.end()[-2], x.back())) unsupported("norm_rotate: one sequence [1, .., L, heads * 128] with L a multiple of 32, not " + shape_text(x));
+            if (r.d && r.d->shape != x) unsupported("norm_rotate: the gradient has to have the shape of the input");
+            if (r.weight.shape != Shape{head} || !plain(r.weight.format)) unsupported("norm_rotate: a weight of 128 values in bf16 or fp32");
+            const TensorInfo table{{x.end()[-2], head / 2}, Format::fp32};
+            if (r.cos != table || r.sin != table) unsupported("norm_rotate: tables in fp32 of " + shape_text(table.shape));
+            if (!std::isfinite(r.eps)) unsupported("norm_rotate: eps has to be finite");
+            NormRotate p{};
+            p.backward = r.d.has_value(), p.weight = r.weight.format == Format::fp32 ? wide : small, p.eps = r.eps;
+            p.tiles = tile_total(elements(x) / 1024), p.groups = p.tiles / group, p.heads = x.back() / head, p.table_rows = p.groups / p.heads;
+            p.split = split_units(p.groups, 1, card.columns * card.rows);
+            // The largest share of a core, starting anywhere within a row of heads
+            const uint64_t share = uint64_t{p.split.base} + (p.split.extra ? 1 : 0);
+            p.rows = static_cast<uint32_t>(std::min<uint64_t>((share + p.heads - 2) / p.heads + 1, p.table_rows));
+            uint64_t l1 = 0;
+            for (const auto& b : buffers(p)) l1 += uint64_t{b.tiles} * tt::tile_size(b.format);
+            if (l1 > card.budget) unsupported("norm_rotate: no plan fits in L1");
+            p.l1 = static_cast<uint32_t>(l1);
+            std::vector<TensorInfo> inputs{r.x, r.weight, r.cos, r.sin};
+            if (r.d) inputs.push_back(*r.d);
+            const Spec spec{p.backward, p.groups, p.heads, p.weight == wide, std::bit_cast<uint32_t>(p.eps)};
+            return planned(card, "norm_rotate", spec, text(p, card), inputs, {r.x}, [p, gx = card.columns](const std::vector<ttnn::Tensor>& t) { return build(p, gx, t); });
+        }
+
+        ttnn::Tensor call(std::optional<TensorInfo> d, std::vector<ttnn::Tensor> t, float eps) {
+            const Card card = card_of(t[0]);
+            return run(*plan(NormRotateRequest{info_of(t[0]), info_of(t[1]), info_of(t[2]), info_of(t[3]), std::move(d), eps}, card), t).at(0);
+        }
     }  // namespace
+
+    std::shared_ptr<const Plan> plan(const NormRotateRequest& request, const Card& card) { return remembered(request, card, make); }
+
+    ttnn::Tensor norm_rotate(const ttnn::Tensor& x, const ttnn::Tensor& weight, const ttnn::Tensor& cos, const ttnn::Tensor& sin, float eps) { return call({}, {x, weight, cos, sin}, eps); }
+    ttnn::Tensor norm_rotate_bwd(const ttnn::Tensor& d, const ttnn::Tensor& x, const ttnn::Tensor& weight, const ttnn::Tensor& cos, const ttnn::Tensor& sin, float eps) { return call(info_of(d), {x, weight, cos, sin, d}, eps); }
 }  // namespace p150a

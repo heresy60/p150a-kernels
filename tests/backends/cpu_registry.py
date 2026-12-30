@@ -23,10 +23,8 @@ def error(f):
 FAKE = """
 import torch, p150a_kernels as pk
 from p150a_kernels.backends import registry
-class Library:
-    seen = []
-    def explain(self, op, spec, gx, gy, budget): Library.seen.append((op, tuple(spec), gx, gy)); return "plan"
-    def launch(self, *a): return ["out"]
+class Library:  # every operation gives the outputs, (name, layout, tuning key) and why it was refused
+    def __getattr__(self, name): return lambda *a: (["out"], (name, "plan", ""), "")
 class Fake:
     size = (11, 10); level = "HiFi2"; DEVICE_TYPE = "tt"
     library = staticmethod(lambda: Library()); grid = classmethod(lambda c: c.size); synchronize = staticmethod(lambda: None); fidelity = classmethod(lambda c: c.level)
@@ -35,12 +33,12 @@ registry._active = ("kohakutt", Fake)
 CASES = {
     "a refused call keeps no tensor alive": FAKE + """
 import gc, weakref
-class Tight(Library):
-    def explain(self, *a): raise RuntimeError("no plan fits in L1")
+class Tight:
+    def mix(self, *a): return [], ("", "", ""), "no layout fits in L1"
 Fake.library = staticmethod(lambda: Tight()); from p150a_kernels import core
 def call():
     big = torch.zeros(4); seen.append(weakref.ref(big))
-    try: core.launch("gemm", [big], [1], [], [])
+    try: core.call("mix", big)
     except pk.Unsupported as e: assert "L1" in str(e)
 seen = []
 for _ in range(3): call()
@@ -52,7 +50,7 @@ x, w = torch.randn(2, 64, 96), torch.randn(96, 32); k = dict(mode="reference")
 assert torch.equal(pk.tile_map_gemm(x, w, **k), x @ w) and torch.equal(pk.multi_gemm(x, [w, w], **k)[1], x @ w)
 assert torch.equal(pk.sum_gemm([(x, w), (x, w)], **k), x @ w + x @ w) and lora.lora_up_bwd(torch.randn(64, 32), torch.randn(64, 8), torch.randn(8, 32), **k)[1].shape == (8, 32)
 y = torch.randn(1, 64, 256).bfloat16(); assert torch.equal(retile.unstack(retile.stack(y, 8, torch.float32), 8, y.shape, y.dtype), y) and addcast.add(y, y.float()).dtype == y.dtype
-assert len(tune.TABLE) >= 48 and "kohakutt" not in sys.modules""",
+assert len(tune.load("blackhole")) >= 48 and "kohakutt" not in sys.modules""",
     "the reference keeps every product and the requested format": """
 import torch, p150a_kernels as pk
 x, w, bf = torch.randn(64, 96), torch.randn(96, 32), torch.bfloat16; k = dict(mode="reference")
@@ -82,7 +80,7 @@ sys.meta_path.insert(0, Block()); import p150a_kernels as pk; from p150a_kernels
 e = error(core.ops); assert isinstance(e, ImportError) and not isinstance(e, pk.Unsupported), repr(e)""",
     "choosing tt_crank": """
 os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import p150a_kernels as pk; from p150a_kernels import core
-for f in (core.ops, core.grid_key, pk.stats, lambda: core.launch("gemm", [], [1], [], [])):
+for f in (core.ops, core.grid_key, pk.stats, lambda: core.call("mix")):
     e = error(f); assert type(e).__name__ == "BackendError" and "tt_crank" in str(e) and not isinstance(e, pk.Unsupported), repr(e)
 assert "kohakutt" not in sys.modules""",
     "unknown backend name": """
@@ -100,60 +98,70 @@ for n in ("mock_a", "mock_b"): open(f"{sys.argv[2]}/m/{n}.py", "w").write("NAME 
 registry.KNOWN = {"a": "mock_a", "b": "mock_b"}; os.environ["P150A_KERNELS_BACKEND"] = "b"
 assert registry.backend().NAME == "mock_b" and "mock_a" not in sys.modules and "p150a_kernels.backends.kohakutt" not in sys.modules""",
     "a different grid, format or numeric setting makes a new plan": FAKE + """
-from p150a_kernels import core, tune, auto, ops
+from p150a_kernels import core, auto, ops; from p150a_kernels.backends import kohakutt; there = Fake.library = staticmethod(kohakutt.library)
 bf, f32 = torch.bfloat16, torch.float32
-for size in ((11, 10), (12, 10), (11, 10)): Fake.size = size; core.launch("gemm", [], [1, 2], [], [])
-core.launch("gemm", [], [1, 3], [], []); core.launch("mix", [], [1, 2], [], []); assert len(Library.seen) == 4, Library.seen
-spec = lambda xb, wb, fid="HiFi2", dt=bf: tuple(ops._spec(130, [ops._seg(192, [192], xb, wb, kb=4)], [192], dt, fidelity=fid)); base = tune.key(spec(2048, 1088))
-assert len({base, tune.key(spec(4096, 1088)), tune.key(spec(2048, 2048)), tune.key(spec(2048, 1088, "HiFi4")), tune.key(spec(2048, 1088, dt=f32))}) == 5
-hit = [k for k in tune.TABLE if k.startswith("11x10|")][0]; s = [int(v) for v in hit.split("|")[1].split(",")]; s[12] = -1
-plans = []
-for size in ((11, 10), (12, 10)): Fake.size = size; plans.append(list(tune.apply(s))[4:10])
-assert plans[0] == tune.TABLE[hit]["plan"] and plans[1] == tune.TABLE["12x10|" + hit.split("|")[1]]["plan"]
-Fake.size = (9, 9); assert list(tune.apply(s)) == s  # a grid without tuning records gets the automatic plan
+def plan(size=(11, 10), x=bf, w=torch.float8_e4m3fn, **k):
+    x, w = torch.empty(4160, 6144, dtype=x, device="meta"), torch.empty(6144, 6144, dtype=w, device="meta")
+    return core.describe(ops.tile_map_gemm, x, w, kb=4, card=("blackhole", *size, 1343488), **k)[0]
+base = plan(); others = [plan((12, 10)), plan(x=f32), plan(w=bf), plan(fidelity="HiFi4"), plan(out_dtype=f32)]
+assert len({p.tuning for p in (base, *others)}) == 6 and len({p.name + p.text for p in (base, *others)}) == 6, (base, others)
+assert plan()[:3] == base[:3], "another grid in between changed the plan"
 asked = []; one = torch.ones(1)
 for size, shape in (((11, 10), (64, 1088)), ((12, 10), (64, 1088)), ((11, 10), (64, 2048)), ((11, 10), (64, 1088))):
     Fake.size = size; auto.pick("t", shape, lambda: asked.append(size) or one, lambda kb: one)
 assert len(asked) == 3, asked
 Fake.level = "HiFi4"; auto.pick("t", (64, 1088), lambda: asked.append("HiFi4") or one, lambda kb: one); assert len(asked) == 4, asked""",
     "the current fidelity is used, a given one goes first, an untested one is refused": FAKE + """
-from p150a_kernels.runtime import launch
-from p150a_kernels.config import TESTED
+from p150a_kernels.runtime import launch; from p150a_kernels.backends import kohakutt; Fake.library = staticmethod(kohakutt.library)
+TESTED = {"gemm": ("HiFi2", "HiFi3", "HiFi4"), "lora": ("HiFi2", "HiFi4"), "lokr": ("HiFi2", "HiFi4"), "attention": ("HiFi2", "HiFi3"), "precise attention": ("HiFi4",)}
 for level in ("LoFi", "HiFi2", "HiFi3", "HiFi4"):
     Fake.level = level; assert launch.fidelity() == level and launch.fidelity("HiFi2", "lora") == "HiFi2"
     for kernel, good in TESTED.items():
+        assert (level in good) == (launch.refused_in(kernel, level) == "")
         for run in (lambda: launch.fidelity(None, kernel), lambda: launch.fidelity(level, kernel)):
             if level in good: assert run() == level
             else: e = error(run); assert type(e) is pk.Unsupported and level in str(e), repr(e)
 e = error(lambda: launch.fidelity("hifi4")); assert type(e) is ValueError, repr(e)""",
     "the kernels take the tensors of the device type that the backend names": FAKE + """
 from p150a_kernels import core, addcast, rotate, retile
-from p150a_kernels.ops import gemm
 class On(torch.Tensor): device = property(lambda self: type("D", (), {"type": KIND[0]})())
-KIND, bf = ["npu"], torch.bfloat16; Fake.storage_format = staticmethod(lambda t: "bf16"); Fake.synchronize = Fake.numerics = None
-x, d, cos = torch.zeros(1, 64, 256, dtype=bf).as_subclass(On), torch.zeros(1, 64, 256).as_subclass(On), torch.zeros(64, 128).as_subclass(On)
-takes = lambda: (core.on_card(x), addcast.usable(x, d), rotate.usable(x, cos, (1, 2, 32, 128)))
-assert not any(takes()), "a tensor of another device"
-e = error(lambda: gemm.tile_map_gemm(x, d)); assert type(e) is pk.Unsupported and "card tensors only" in str(e), repr(e)
-Fake.DEVICE_TYPE = "npu"; assert all(takes()); ran = []; Library.retile = lambda self, *a: ran.append("retile") or ([x], "")
-retile.stack(x, 8, torch.float32); retile.unstack(x.view(2, 32, 256), 1, (1, 64, 256), bf); assert ran == ["retile", "retile"], ran""",
+KIND, bf, ran = ["npu"], torch.bfloat16, []; Fake.synchronize = Fake.numerics = None
+x, d, cos = torch.zeros(1, 64, 256, dtype=bf).as_subclass(On), torch.zeros(1, 64, 256).as_subclass(On), torch.zeros(128, 128).as_subclass(On)
+class Records:
+    def __getattr__(self, name): return lambda *a: (ran.append(name) or [x], (name, "plan", ""), "")
+Fake.library = staticmethod(lambda: Records())
+def all_three():
+    ran.clear(); addcast.add(x, d); rotate.rotate(x, cos, cos, x.shape); retile.stack(x, 8, torch.float32); return list(ran)
+assert not core.on_card(x) and all_three() == [], "a tensor of another device"
+Fake.DEVICE_TYPE = "npu"; assert core.on_card(x) and all_three() == ["add_cast", "rotate", "retile"], ran""",
     "CPU tensors need no backend": """
 os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import torch, p150a_kernels as pk; from p150a_kernels import core, addcast
-x = torch.zeros(1, 64, 256); assert not core.on_card(x) and not addcast.usable(x.bfloat16(), x) and core.storage_format(x) == "torch.float32"
+x = torch.zeros(1, 64, 256); assert not core.on_card(x) and addcast.add(x.bfloat16(), x).dtype == torch.bfloat16 and core.storage_format(x) == "torch.float32"
+w = torch.zeros(256, 32)
+for f in (lambda: pk.tile_map_gemm(x, w), lambda: pk.sum_gemm([(x, w), (x, w)]), lambda: pk.multi_gemm(x, [w])): assert isinstance(error(f), pk.Unsupported)
 assert "kohakutt" not in sys.modules""",
+    "a list of plans keeps no output alive": FAKE + """
+from p150a_kernels import core
+class Runs:
+    def mix(self, *a): return [torch.zeros(2, 3)], ("name", "text", ""), ""
+Fake.library = staticmethod(lambda: Runs())
+with core.watch() as plans: core.call("mix")
+assert plans[0].outputs[0].is_meta and plans[0].outputs[0].shape == (2, 3), plans""",
     "the stored LoKr sizes belong to the installed backend": """
-from p150a_kernels.autograd import lokr_sizes as L
-assert len(L._load(L.SHIPPED, False)) >= 98 and set(L._version(True)) == {"backend", "version", "tt-metal", "chip", "kernels"}, L._version(True)""",
+from p150a_kernels import core; from p150a_kernels.autograd import lokr_sizes as L
+with core.watch(("blackhole", 11, 10, 1343488)):
+    assert len(L._load(L.shipped(), False)) >= 98 and set(L._version(True)) == {"backend", "version", "tt-metal", "chip", "kernels"}, L._version(True)
+with core.watch(("next", 11, 10, 1343488)): assert not L._load(L.shipped(), False)""",
     "the LoKr rule by hand is only used with the versions it was checked with": """
-from p150a_kernels import config; from p150a_kernels.backends import kohakutt as K
+from p150a_kernels.backends import kohakutt as K
 sys.meta_path.insert(0, Block()); now = {"version": "0.1.0", "tt-metal": "v0.81.1", "chip": "blackhole"}; assert K.stock.CHECKED == now
 def ask(**other):
-    v = now | other; K.version, K.metal_version, config.HARDWARE, K.grid = (lambda: v["version"]), (lambda: v["tt-metal"]), v["chip"], lambda: (11, 10)
+    v = now | other; K.version, K.metal_version, K.card, K.grid = (lambda: v["version"]), (lambda: v["tt-metal"]), (lambda: (v["chip"], 11, 10, 1343488)), lambda: (11, 10)
     K._as_checked.cache_clear(); return K.lokr_by_hand(8, 8, 768, 768, False, 4160, "HiFi2")
 assert ask() == {"kb": 12, "kb_back": 12, "fused": True, "supply": 1}, ask()
 for other in ({"version": "0.1.1"}, {"version": "not checked"}, {"tt-metal": "v0.82.0"}, {"chip": "next"}): assert ask(**other) is None, other
 def never(): raise SystemExit("asked although the size is not one of these")
-K.version = K.metal_version = K.grid = never; K._as_checked.cache_clear(); assert K.lokr_by_hand(4, 4, 512, 512, False, 64, "HiFi2") is None""",
+K.version = K.metal_version = K.card = K.grid = never; K._as_checked.cache_clear(); assert K.lokr_by_hand(4, 4, 512, 512, False, 64, "HiFi2") is None""",
     "the linear backward is the one of the backend": FAKE + """
 from p150a_kernels.autograd import kept; from p150a_kernels import lora
 class On(torch.Tensor): device = property(lambda self: type("D", (), {"type": "tt"})())
@@ -167,18 +175,20 @@ dx, da = ol.lora_down_bwd(g, x.bfloat16(), w); assert all(same(v, (x.bfloat16().
     "a library error is not hidden as Unsupported": FAKE + """
 from p150a_kernels import core
 def broken(): raise RuntimeError("test: broken library")
-Fake.library = staticmethod(broken); e = error(lambda: core.launch("gemm", [], [1], [], [])); assert "broken library" in str(e) and not isinstance(e, pk.Unsupported), repr(e)
-class Small(Library):
-    def explain(self, *a): raise ValueError("does not fit in L1")
-Fake.library = staticmethod(lambda: Small()); assert isinstance(error(lambda: core.launch("gemm", [], [1], [], [])), pk.Unsupported)""",
+Fake.library = staticmethod(broken); e = error(lambda: core.call("mix")); assert "broken library" in str(e) and not isinstance(e, pk.Unsupported), repr(e)
+class Refuses:
+    def mix(self, *a): return [], ("", "", ""), "does not fit in L1"
+    def gemm(self, *a): raise ValueError("a wrong call")
+    def queue(self, *a): raise RuntimeError("the queue is broken")
+Fake.library = staticmethod(lambda: Refuses()); assert isinstance(error(lambda: core.call("mix")), pk.Unsupported)
+assert type(error(lambda: core.call("gemm"))) is ValueError and type(error(lambda: core.call("queue"))) is RuntimeError""",
 }
 COPIES = {  # file to leave out -> expected message
-    "extension library missing, asked about a size": ("backends/kohakutt/_p150a.so", "from p150a_kernels.backends import kohakutt as K; e = error(lambda: K.other_bits('scale_bwd', 130, 48))", "_p150a.so"),
+    "extension library missing, asked about a size": ("backends/kohakutt/_p150a.so", "from p150a_kernels.backends import kohakutt as K; e = error(lambda: K.other_bits('scale_bwd', 130, 48, None))", "_p150a.so"),
     "extension library missing": ("backends/kohakutt/_p150a.so", "from p150a_kernels import core; e = error(core.ops)", "_p150a.so"),
     "common library missing": ("backends/kohakutt/libp150a_kernels.so", "from p150a_kernels import core; e = error(core.ops)", "libp150a_kernels.so"),
     "build record missing": ("backends/kohakutt/_build.json", "from p150a_kernels import core; e = error(core.ops)", "_build.json"),
     "one device kernel missing": ("backends/kohakutt/kernels/kron.hpp", "from p150a_kernels import core; e = error(core.ops)", "kron.hpp"),
-    "tuning files missing": ("configs/hardware/blackhole", "e = error(lambda: __import__('p150a_kernels'))", "tuning files are missing"),
 }
 
 

@@ -10,7 +10,7 @@ Kernels that speed up LoRA and LoKr training on the Tenstorrent **p150a** (Black
 
 **Please update from version 0.3.2 or earlier.** Those versions can, in rare cases, stop the card during LoKr training. See [Limits](#limits).
 
-Design: [docs/architecture.md](docs/architecture.md)
+Design: [docs/architecture.md](docs/architecture.md). Which call computes which gradient: [docs/forward-backward.md](docs/forward-backward.md)
 
 ## Training step
 

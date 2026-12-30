@@ -23,7 +23,7 @@ def split_heads(x, heads, dtype=torch.float32):
     """[1, L, H*D] -> [H, L, D]. Copies whole tiles; the plain unflatten and transpose move single elements when L is not a multiple of 32."""
     length, d = x.shape[1], x.shape[2] // heads
     n = -(-length // 32) * 32
-    h = retile.stack(core.plain(_pad(x, n - length)), heads, dtype)
+    h = retile.stack(_pad(x, n - length), heads, dtype)
     h = _solid(h.view(n // 32, heads, 32, d).transpose(0, 1).reshape(heads, n, d))
     return h if n == length else _solid(h[:, :length])
 
@@ -32,6 +32,6 @@ def join_heads(h, dtype=None):
     """[H, L, D] -> [1, L, H*D]."""
     heads, length, d = h.shape
     n = -(-length // 32) * 32
-    h = _solid(core.plain(_pad(h, n - length)).view(heads, n // 32, 32, d).transpose(0, 1).reshape(n // 32 * heads, 32, d))
+    h = _solid(_pad(h, n - length).reshape(heads, n // 32, 32, d).transpose(0, 1).reshape(n // 32 * heads, 32, d))
     y = retile.unstack(h.view(n // 32, 32 * heads, d), heads, (1, n, heads * d), dtype or h.dtype)
     return y if n == length else _solid(y[:, :length])

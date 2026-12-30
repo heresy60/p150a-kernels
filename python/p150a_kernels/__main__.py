@@ -20,19 +20,18 @@ def environment():
     import torch
 
     from .backends import registry
-    from .config import BUDGET
     from .runtime import tune
 
     b = registry.backend()
     dev = b.device()
     torch.zeros(1).to(dev)
-    gx, gy = b.grid()
-    return dev, {"backend": registry.name(), "requested_dispatch": os.environ.get("KTT_DISPATCH", "default (Tensix)"), "grid": [gx, gy], "available_workers": gx * gy,
+    chip, gx, gy, budget = b.card()
+    return dev, {"backend": registry.name(), "requested_dispatch": os.environ.get("KTT_DISPATCH", "default (Tensix)"), "chip": chip, "grid": [gx, gy], "available_workers": gx * gy,
                  "confirmed_dispatch": "probably ETH (12 columns)" if gx == 12 else "probably Tensix (11 columns)" if gx == 11 else "not checked", "active_workers": "not checked (all 120 were confirmed one by one in the ETH test)",
                  "physical_coords": "not checked", "build": b.build_id(), "source": b.build()["commit"], "torch": torch.__version__,
                  "kohakutt": b.version(), "KTT_GEMM": os.environ.get("KTT_GEMM"), "tuned": os.environ.get("P150A_TUNED", "1") != "0",
-                 "tuned_plans": sum(k.startswith(f"{gx}x{gy}|") for k in tune.TABLE),
-                 "budget_bytes": BUDGET, "telemetry": telemetry()}
+                 "tuned_plans": sum(k.startswith(f"{gx}x{gy}|") for k in tune.load(chip)),
+                 "budget_bytes": budget, "telemetry": telemetry()}
 
 
 def record(out, env):

@@ -12,9 +12,9 @@ from p150a_kernels.autograd import lokr_sizes as L  # noqa: E402
 from p150a_kernels.runtime import launch  # noqa: E402
 
 L.Measure.ROUNDS, L.Measure.CALLS = 7, 6
-with open(L.SHIPPED) as f:
-    stored = {k: L.Plan(**v) for k, v in json.load(f)["sizes"].items()}  # read whatever they were made with: after a change of version this tool measures them again
 dev, found = kohakutt.device(0), {}
+with open(L.shipped()) as f:
+    stored = {k: L.Plan(**v) for k, v in json.load(f)["sizes"].items()}  # read whatever they were made with: after a change of version this tool measures them again
 for key in sys.argv[2:] or [k for k in stored if k.startswith("%dx%d|" % launch.grid_key())]:
     _, w1, w2, layout, tokens = key.split("|")
     if layout not in ("rs", "sr"):

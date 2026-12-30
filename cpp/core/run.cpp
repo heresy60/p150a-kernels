@@ -9,7 +9,7 @@
 
 namespace ttnn {
     // Exported by TT-NN, but its header is not among those that tools/fetch_headers.sh gets. The outputs exist already and come last.
-    // The program cache keeps the program and only replaces the addresses and arguments (TT-Metal v0.81.1). finished() makes another number of arguments another program.
+    // The program cache keeps the program and only replaces the addresses and arguments (TT-Metal v0.81.1). planned() makes another number of arguments another program.
     Tensor generic_op(const std::vector<Tensor>& io_tensors, const tt::tt_metal::ProgramDescriptor& program_descriptor);
 }  // namespace ttnn
 
@@ -22,6 +22,7 @@ namespace p150a {
                 case Format::bf16: return DataType::BFLOAT16;
                 case Format::fp32: return DataType::FLOAT32;
                 case Format::bfp8: return DataType::BFLOAT8_B;
+                case Format::other: break;
             }
             fail("unknown format");
         }
@@ -34,13 +35,6 @@ namespace p150a {
         // An empty tensor has no storage to ask. A view still counts as allocated after the tensor it shows was released, so its root is asked too
         bool on_card(const ttnn::Tensor& t) {
             return t.tensor_attributes && t.storage_type() == ttnn::StorageType::DEVICE && t.is_allocated() && t.device_storage().is_root_allocated();
-        }
-
-        // Tiles that a tensor of this shape takes, its last two dimensions rounded up to 32
-        uint64_t pages_of(const std::vector<uint32_t>& shape) {
-            uint64_t pages = 1;
-            for (size_t i = 0; i < shape.size(); ++i) pages *= i + 2 < shape.size() ? shape[i] : (uint64_t(shape[i]) + 31) / 32;
-            return pages;
         }
 
         // Why t is not the tensor that the plan was made for. Empty if it is.
@@ -61,7 +55,7 @@ namespace p150a {
         for (const Format f : {Format::bf16, Format::fp32, Format::bfp8}) {
             if (t.dtype() == type_of(f)) return {shape_of(t), f};
         }
-        throw Unsupported("p150a_kernels: only bf16, fp32 and bfp8 tensors are accepted");
+        return {shape_of(t), Format::other};
     }
 
     Card card_of(distributed::MeshDevice& device) {

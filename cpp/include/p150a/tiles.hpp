@@ -1,6 +1,7 @@
 // Shared by the tile kernels, which run one reader, one compute and one writer kernel on the same cores. Each core takes consecutive units of work (a unit is a tile or a group of tiles).
 // Arguments of their device kernels. Common: the addresses of the tensors the kernel reads or writes, then base and extra, then its own values. The compute kernel has no addresses. Per core: only the core number.
 #pragma once
+#include "checks.hpp"
 #include "program.hpp"
 
 namespace p150a {
@@ -28,8 +29,9 @@ namespace p150a {
         uint64_t tiles;
     };
     tt::DataFormat stored_as(uint32_t tile_bytes);  // configurations name a format by the bytes of a tile: bf16, fp32 or bfp8
+    // The largest h x w, at most 4 tiles (what the registers hold in fp32), that divides a block of these rows and columns
+    std::pair<uint32_t, uint32_t> subblock(uint32_t rows, uint32_t columns);
+    uint32_t tile_bytes(const TensorInfo& t);  // Unsupported if it is none of the three
+    uint32_t tile_bytes_out(Format f);         // the same for an output, which cannot be bfp8
     void check_tensors(const std::vector<ttnn::Tensor>& tensors, const std::vector<Expected>& expected);
-    uint32_t tiles_of(const std::vector<uint32_t>& shape);  // 32x32 tiles of a shape whose last two dimensions are multiples of 32. Unsupported if the count does not fit into 32 bits
-    std::string shape_text(const std::vector<uint32_t>& shape);  // (1, 64, 256)
-    uint32_t tile_total(uint64_t tiles);  // the count itself, refused if it does not fit into 32 bits. For plans, which have no tensors yet
 }  // namespace p150a

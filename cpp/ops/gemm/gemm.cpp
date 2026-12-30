@@ -5,10 +5,13 @@
 
 // Host side of the GEMM engine shared by tile_map_gemm, sum_gemm, multi_gemm and LoKr: configuration checks, plan (grid, blocks, L1), multicast layout, arguments.
 // The planning rules follow Kohaku-TT ktt_gemm/program.cpp (Apache-2.0). Without an explicit kb a bf16 product gets the kb of the stock operation, so the values match too. For fp32 X the stock operation is that of TT-NN, with another kb.
-#include "p150a/program.hpp"
+#include "measured.hpp"
+#include "p150a/remember.hpp"
+#include "p150a/run.hpp"
 #include "p150a/tiles.hpp"
 
 #include <array>
+#include <numeric>
 #include <sstream>
 #include <tuple>
 
@@ -20,85 +23,58 @@ namespace p150a {
             uint32_t nk() const { return ceil_div(kt, kb); }
         };
         struct Gemm {
-            uint32_t fidelity, direct, w_nk, mt, bm, bn, nbh, nbw, sh, sw, cap_x, cap_y;
-            int64_t one_d;
+            uint32_t fidelity, direct, w_nk, mt;
+            GemmLayout at;  // what was asked for
             uint32_t out_bytes;
             std::vector<uint32_t> nts;
             std::vector<Segment> segs;
             std::vector<std::pair<uint32_t, uint32_t>> bytes;  // tile bytes of X and W for each segment
             uint32_t mix_p = 0, mix_q = 0, save = 0, flip = 0;  // left mix after the product (LoKr), saving Z
             uint32_t add = 0;  // adds a bf16 tensor of the output shape at the end
-            uint32_t rows_out(uint32_t bm) const { return mix_p ? bm / mix_q * mix_p : bm; }  // output rows produced by a block of bm rows
+            uint64_t rows_out(uint32_t bm) const { return mix_p ? uint64_t{bm} / mix_q * mix_p : bm; }  // output rows produced by a block of bm rows
             uint32_t nt() const {
                 uint32_t n = 0;
                 for (const auto v : nts) n += v;
                 return n;
             }
         };
-        struct Plan {
+        struct Blocks {
             bool one_d = false;
             uint32_t rows = 0, cols = 0, pcm = 0, pcn = 0, bm = 0, bn = 0, nbh = 0, nbw = 0, sh = 0, sw = 0, l1 = 0;
         };
 
-        // Configuration: fidelity direct w_nk mt | bm bn nbh nbw sh sw (0 = automatic) | cap_x cap_y one_d (-1 = automatic) | output tile bytes,
-        // number of splits and their nt, number of segments, then per segment map kt kb round heads tt dt x_bytes w_bytes nsrc widths table-length table. Optionally followed by mix_p mix_q save flip, then add.
-        Gemm parse(const Spec& spec) {
-            Reader r{spec};
-            Gemm g{};
-            g.fidelity = r.u(), g.direct = r.u(), g.w_nk = r.u(), g.mt = r.u();
-            g.bm = r.u(), g.bn = r.u(), g.nbh = r.u(), g.nbw = r.u(), g.sh = r.u(), g.sw = r.u();
-            g.cap_x = r.u(), g.cap_y = r.u(), g.one_d = r.next(), g.out_bytes = r.u();
-            const uint32_t nsplit = r.u();
-            if (nsplit < 1 || nsplit > 8) fail("1 to 8 outputs");
-            for (uint32_t i = 0; i < nsplit; ++i) g.nts.push_back(r.u());
-            const uint32_t nseg = r.u();
-            if (nseg < 1 || nseg > 4) fail("1 to 4 products");
-            for (uint32_t s = 0; s < nseg; ++s) {
-                Segment q;
-                q.map = r.u(), q.kt = r.u(), q.kb = r.u(), q.round = r.u();
-                q.heads = r.u(), q.tt = r.u(), q.dt = r.u();
-                const uint32_t xb = r.u(), wb = r.u();
-                g.bytes.emplace_back(xb, wb);
-                const uint32_t nsrc = r.u();
-                if (nsrc < 1 || nsrc > 8) fail("1 to 8 sources per segment");
-                uint32_t sum = 0;
-                for (uint32_t i = 0; i < nsrc; ++i) q.widths.push_back(r.u()), sum += q.widths.back();
-                const uint32_t table = r.u();
-                for (uint32_t i = 0; i < table; ++i) q.table.push_back(r.u());
-                if (q.kt == 0 || g.mt == 0) fail("length 0");
-                if (q.map == 0 && sum != q.kt) fail("the joined widths do not add up to K");
-                if (q.map == 1 && (nsrc != 1 || sum != q.kt || q.heads * q.dt != q.kt || q.tt == 0 || g.mt % q.tt)) fail("shapes do not match for the head merge");
-                if (q.map == 2) {
-                    if (table != q.kt || sum != q.kt) fail("the length of the K table differs from K");
-                    std::vector<std::vector<bool>> seen;
-                    for (const auto w : q.widths) seen.emplace_back(w, false);
-                    for (const auto e : q.table) {  // One-to-one only: refuses out-of-range, duplicate and missing entries
-                        const uint32_t src = e >> 24, k = e & 0xffffff;
-                        if (src >= nsrc || k >= q.widths[src] || seen[src][k]) fail("the K table is not one-to-one");
-                        seen[src][k] = true;
-                    }
-                }
-                if (q.map > 2) fail("unknown tile map");
-                g.segs.push_back(q);
+        // The numbers that name the program. Those of a measured layout (measured.hpp) have the layout and the addend left out: a sum with an addend takes the layout of the product without it.
+        Spec numbers(const Gemm& g, bool measured) {
+            const auto& at = g.at;
+            Spec n{g.fidelity, g.direct, g.w_nk, g.mt};
+            if (measured) n.insert(n.end(), 6, 0);
+            else n.insert(n.end(), {at.bm, at.bn, at.nbh, at.nbw, at.sh, at.sw});
+            n.insert(n.end(), {at.columns, at.rows, measured ? 0 : number(at.one_d), g.out_bytes});
+            n.push_back(g.nts.size()), n.insert(n.end(), g.nts.begin(), g.nts.end());
+            n.push_back(g.segs.size());
+            for (size_t s = 0; s < g.segs.size(); ++s) {
+                const auto& q = g.segs[s];
+                n.insert(n.end(), {q.map, q.kt, q.kb, q.round, q.heads, q.tt, q.dt, g.bytes[s].first, g.bytes[s].second});
+                n.push_back(q.widths.size()), n.insert(n.end(), q.widths.begin(), q.widths.end());
+                n.push_back(q.table.size()), n.insert(n.end(), q.table.begin(), q.table.end());
             }
-            for (const auto n : g.nts) if (n == 0) fail("N is 0");
-            if (r.at < spec.size()) {
-                g.mix_p = r.u(), g.mix_q = r.u(), g.save = r.u(), g.flip = r.u();
-                if (g.mix_p && (!g.mix_q || g.mix_p > 16 || g.mix_q > 16 || g.mt % g.mix_q || nsplit != 1 || nseg != 1)) fail("shapes do not match for the mix");
-            }
-            if (r.at < spec.size()) {
-                g.add = r.u();
-                if (g.add && (nsplit != 1 || nseg != 1 || g.out_bytes != 2048)) fail("the addition needs exactly one product and one bf16 output");
-            }
-            r.end();
-            return g;
+            const bool add = g.add && !measured;
+            if (g.mix_p || add) n.insert(n.end(), {g.mix_p, g.mix_q, g.save, g.flip});
+            if (add) n.push_back(1);
+            return n;
+        }
+        std::string key_of(const Gemm& g, const Card& card) {
+            std::string key = std::to_string(card.columns) + "x" + std::to_string(card.rows) + "|";
+            for (const auto v : numbers(g, true)) key += std::to_string(v) + ",";
+            key.pop_back();
+            return key;
         }
 
         constexpr std::array<std::pair<uint32_t, uint32_t>, 8> kSubblocks = {
             {{1, 4}, {4, 1}, {2, 2}, {1, 3}, {3, 1}, {1, 2}, {2, 1}, {1, 1}}
         };
 
-        void place(Plan& p, uint32_t mt, uint32_t nt, uint32_t gx, uint32_t gy) {
+        void place(Blocks& p, uint32_t mt, uint32_t nt, uint32_t gx, uint32_t gy) {
             if (p.one_d) {
                 p.pcm = ceil_div(mt, gx * gy), p.pcn = nt, p.rows = gy, p.cols = gx;
             } else {
@@ -107,52 +83,65 @@ namespace p150a {
             }
         }
 
-        uint32_t l1_bytes(const Gemm& g, const std::vector<uint32_t>& kb, uint32_t bm, uint32_t bn, uint32_t sub) {
+        uint64_t l1_bytes(const Gemm& g, const std::vector<uint32_t>& kb, uint32_t bm, uint32_t bn, uint32_t sub) {
             uint64_t n = 2ull * sub * g.out_bytes;
+            const uint64_t block = uint64_t{bm} * bn;
+            const auto add = [&](uint64_t tiles, uint64_t bytes) { n = plus(n, times(tiles, bytes)); };
             uint32_t blocks = 0, most = 0;
             for (size_t s = 0; s < g.segs.size(); ++s) {
-                n += 2ull * bm * kb[s] * g.bytes[s].first + 2ull * kb[s] * bn * g.bytes[s].second;
+                add(times(bm, kb[s]), 2ull * g.bytes[s].first), add(times(kb[s], bn), 2ull * g.bytes[s].second);
                 const uint32_t nk = ceil_div(g.segs[s].kt, kb[s]);
                 blocks += nk, most = std::max(most, nk);
-                if (g.segs.size() > 1 && !g.direct) n += 1ull * bm * bn * (g.segs[s].round ? 4096 : 2048);
+                if (g.segs.size() > 1 && !g.direct) add(block, g.segs[s].round ? 4096 : 2048);
             }
-            if ((g.direct ? blocks : most) > 1) n += 4096ull * bm * bn;
-            if (g.mix_p) n += uint64_t(tt::tile_size(kron_format(g.fidelity))) * g.mix_p * g.mix_q + 4096ull * (1 + bm * bn + (g.save ? 2 * sub : 0));
-            if (g.add) n += 3ull * 2048 * g.rows_out(bm) * bn;
-            return n > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(n);
+            if ((g.direct ? blocks : most) > 1) add(block, 4096);
+            if (g.mix_p) add(g.mix_p * g.mix_q, tt::tile_size(kron_format(g.fidelity))), add(plus(block, 1 + (g.save ? 2 * sub : 0)), 4096);
+            if (g.add) add(times(g.rows_out(bm), bn), 3 * 2048);
+            return n;
         }
 
-        Plan make_plan(Gemm& g, uint32_t gx, uint32_t gy, uint32_t budget) {
-            if (g.cap_x) gx = std::min(gx, g.cap_x);
-            if (g.cap_y) gy = std::min(gy, g.cap_y);
+        // Every way to cut n into equal blocks, as (number of blocks, size), without those that only add empty blocks. About 2 * sqrt(n) of them
+        std::vector<std::pair<uint32_t, uint32_t>> cuts(uint32_t n) {
+            std::vector<std::pair<uint32_t, uint32_t>> out{{1, n}};
+            while (out.back().second > 1) {
+                const uint32_t count = ceil_div(n, out.back().second - 1);
+                out.emplace_back(count, ceil_div(n, count));
+            }
+            return out;
+        }
+
+        // Fills in the K blocks that were left open.
+        Blocks make_blocks(Gemm& g, uint32_t gx, uint32_t gy, uint32_t budget) {
+            const auto& at = g.at;
+            if (at.columns) gx = std::min(gx, at.columns);
+            if (at.rows) gy = std::min(gy, at.rows);
             const uint32_t mt = g.mt, nt = g.nt();
-            Plan p;
+            Blocks p;
             // When mixing, lay out whole groups so that a group of Q rows is never split, then expand to rows
             const uint32_t unit = g.mix_p ? g.mix_q : 1;
             place(p, mt / unit, nt, gx, gy);
             const uint32_t reuse = std::min(p.pcm, p.pcn), pcm_1d = ceil_div(mt / unit, gx * gy);
-            const bool one_d = g.one_d < 0 ? pcm_1d >= 3 && pcm_1d > reuse : g.one_d == 1;
+            const bool one_d = at.one_d.value_or(pcm_1d >= 3 && pcm_1d > reuse);
             if (one_d) {
                 p.one_d = true;
                 place(p, mt / unit, nt, gx, gy);
             }
             const uint32_t groups = p.pcm;
             p.pcm *= unit;
-            std::vector<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t>> splits;
-            for (uint32_t nbh = 1; nbh <= groups; ++nbh) {
-                const uint32_t bm = ceil_div(groups, nbh) * unit;
-                if (nbh > 1 && (nbh - 1) * bm >= p.pcm) continue;
-                for (uint32_t nbw = 1; nbw <= p.pcn; ++nbw) {
-                    const uint32_t bn = ceil_div(p.pcn, nbw);
-                    if (nbw > 1 && (nbw - 1) * bn >= p.pcn) continue;
-                    if (p.one_d && nt >= 8 && nbw < 2) continue;
-                    splits.emplace_back(nbh * nbw, nbw * mt + nbh * nt, nbh, nbw);
+            struct Try { uint64_t count, cost; uint32_t nbh, nbw, bm, bn; };
+            std::vector<Try> tries;
+            if (at.bm) {
+                tries = {{1, 0, at.nbh, at.nbw, at.bm, at.bn}};
+            } else {
+                for (const auto& [nbh, rows] : cuts(groups)) {
+                    for (const auto& [nbw, bn] : cuts(p.pcn)) {
+                        if (p.one_d && nt >= 8 && nbw < 2) continue;
+                        tries.push_back({uint64_t{nbh} * nbw, uint64_t{nbw} * mt + uint64_t{nbh} * nt, nbh, nbw, rows * unit, bn});
+                    }
                 }
+                std::sort(tries.begin(), tries.end(), [](const Try& a, const Try& b) { return std::tie(a.count, a.cost, a.nbh, a.nbw) < std::tie(b.count, b.cost, b.nbh, b.nbw); });
             }
-            std::sort(splits.begin(), splits.end());
-            if (g.bm) splits = {{1, 0, g.nbh, g.nbw}};
-            for (const auto& [count, cost, nbh, nbw] : splits) {
-                const uint32_t bm = g.bm ? g.bm : ceil_div(groups, nbh) * unit, bn = g.bn ? g.bn : ceil_div(p.pcn, nbw);
+            for (const auto& [count, cost, nbh, nbw, bm, bn] : tries) {
                 auto sub = kSubblocks.back();
                 for (const auto& s : kSubblocks) {
                     if (bm % s.first == 0 && bn % s.second == 0 && (!g.mix_p || s.first == 1)) {
@@ -160,14 +149,15 @@ namespace p150a {
                         break;
                     }
                 }
-                if (g.sh) sub = {g.sh, g.sw};
-                if (sub.first == 0 || sub.second == 0 || sub.first * sub.second > 4 || bm % sub.first || bn % sub.second || (g.mix_p && (sub.first != 1 || bm % unit)) || bm * nbh < p.pcm || bn * nbw < p.pcn) {
-                    fail("the given block plan does not fit");
+                if (at.sh) sub = {at.sh, at.sw};
+                if (sub.first == 0 || sub.second == 0 || uint64_t{sub.first} * sub.second > 4 || bm % sub.first || bn % sub.second || (g.mix_p && (sub.first != 1 || bm % unit)) || uint64_t{bm} * nbh < p.pcm || uint64_t{bn} * nbw < p.pcn
+                    || uint64_t{bm} * (nbh - 1) >= p.pcm || uint64_t{bn} * (nbw - 1) >= p.pcn || uint64_t{nbh} * nbw > UINT32_MAX) {
+                    unsupported("the given layout does not fit");
                 }
                 for (const uint32_t most : {16u, 8u, 4u, 2u, 1u}) {
                     std::vector<uint32_t> kb;
                     for (const auto& q : g.segs) kb.push_back(q.kb ? std::min(q.kb, q.kt) : std::min(most, q.kt));
-                    const uint32_t l1 = l1_bytes(g, kb, bm, bn, sub.first * sub.second);
+                    const uint64_t l1 = l1_bytes(g, kb, bm, bn, sub.first * sub.second);
                     if (l1 <= budget) {
                         p.bm = bm, p.bn = bn, p.nbh = nbh, p.nbw = nbw, p.sh = sub.first, p.sw = sub.second, p.l1 = l1;
                         for (size_t s = 0; s < kb.size(); ++s) g.segs[s].kb = kb[s];
@@ -175,10 +165,10 @@ namespace p150a {
                     }
                 }
             }
-            fail("no plan fits in L1");
+            unsupported("no layout of this matrix product fits in L1");
         }
 
-        std::string text(const Gemm& g, const Plan& p, uint32_t gx, uint32_t gy) {
+        std::string text(const Gemm& g, const Blocks& p, uint32_t gx, uint32_t gy) {
             std::ostringstream o;
             o << (p.one_d ? "1d" : "2d") << " device " << gx << "x" << gy << " cores " << p.cols << "x" << p.rows << " pc " << p.pcm << "x" << p.pcn << " block "
               << p.bm << "x" << p.bn << " x " << p.nbh << "x" << p.nbw << " sub " << p.sh << "x" << p.sw << " kb";
@@ -189,17 +179,10 @@ namespace p150a {
             return o.str();
         }
 
-        std::string explain_gemm(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Gemm g = parse(spec);
-            const Plan p = make_plan(g, gx, gy, budget);
-            return text(g, p, gx, gy);
-        }
-
-        tt::tt_metal::ProgramDescriptor build_gemm(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
+        // Tensors: the sources of each product, the W of each output of each product, w1, addend, then the outputs and Z
+        tt::tt_metal::ProgramDescriptor build(const Gemm& g, const Blocks& p, const std::vector<ttnn::Tensor>& t) {
             using namespace tt::tt_metal;
-            Gemm g = parse(spec);
             const uint32_t nseg = g.segs.size(), nsplit = g.nts.size(), nt = g.nt();
-            // Tensor order: sources of each segment, W per split of each segment, mix factor, addend, outputs.
             size_t at = 0;
             std::vector<std::vector<const ttnn::Tensor*>> xs(nseg), ws(nseg);
             std::vector<Expected> expected;
@@ -219,8 +202,6 @@ namespace p150a {
             check_tensors(t, expected);
             const Topology topo(t.at(0));
             // A circular buffer must always be a multiple of the tiles pushed and popped at once (otherwise it overruns at the end)
-            const Plan p = make_plan(g, topo.gx, topo.gy, budget());
-            plan_text = text(g, p, topo.gx, topo.gy);
 
             ProgramDescriptor desc;
             const CoreRangeSet all(CoreRange(CoreCoord(0, 0), CoreCoord(p.cols - 1, p.rows - 1)));
@@ -323,6 +304,254 @@ namespace p150a {
             return desc;
         }
 
-        const bool registered = add_op("gemm", build_gemm, explain_gemm);
+        // Looked at once, when the library is loaded
+        const bool use_measured = [] {
+            const char* off = std::getenv("P150A_TUNED");
+            return !(off && std::string(off) == "0");
+        }();
+
+        // Takes the measured layout of this product, or the block shape of the nearest one that differs only in M (tokens), with the blocks counted again. False if there is none.
+        bool take_measured(Gemm& g, const Card& card) {
+            if (!use_measured || g.at.bm || g.at.one_d) return false;
+            const auto [hit, exact] = measured(card.chip, key_of(g, card));
+            if (!hit || (!exact && g.segs[0].map == 1)) return false;
+            const auto [bm, bn, nbh, nbw, sh, sw] = hit->plan;
+            auto& at = g.at;
+            at.bm = bm, at.bn = bn, at.nbh = nbh, at.nbw = nbw, at.sh = sh, at.sw = sw, at.one_d = hit->one_d != 0;
+            if (!exact) {
+                const uint32_t gx = at.columns ? std::min(card.columns, at.columns) : card.columns, gy = at.rows ? std::min(card.rows, at.rows) : card.rows, unit = g.mix_p ? bm : 1;
+                at.nbh = ceil_div(ceil_div(g.mt / unit, *at.one_d ? gx * gy : gy) * unit, bm);
+            }
+            return true;
+        }
+
+        // The inputs in the order of build(). `outputs` come after them.
+        Plan finish(Gemm g, const Card& card, std::vector<TensorInfo> inputs, std::vector<TensorInfo> outputs) {
+            check_pages(inputs), check_pages(outputs);  // before the search, which takes longer for more tiles
+            const Gemm asked = g;
+            std::string note;
+            Blocks p;
+            Gemm named = g;
+            if (take_measured(named, card)) {
+                g = named;
+                try {
+                    p = make_blocks(g, card.columns, card.rows, card.budget);
+                } catch (const Unsupported&) {  // measured for another M or budget
+                    g = named = asked, p = {};
+                    note = ", the measured layout does not fit";
+                }
+            }
+            if (!p.l1) p = make_blocks(g, card.columns, card.rows, card.budget);
+            auto plan = planned(card, "gemm", numbers(named, false), text(g, p, card.columns, card.rows) + note, std::move(inputs), std::move(outputs), [g, p](const std::vector<ttnn::Tensor>& t) { return build(g, p, t); });
+            plan.tuning = key_of(asked, card);
+            return plan;
+        }
+
+        // ---- from the requests
+
+        bool same_type(Format a, Format b) { return (a == Format::bfp8 ? Format::bf16 : a) == (b == Format::bfp8 ? Format::bf16 : b); }  // frameworks call a bfp8 tensor bf16
+        bool same_lead(const Shape& a, const Shape& b) { return a.size() == b.size() && std::equal(a.begin(), a.end() - 1, b.begin()); }
+
+        // What every X has to be, compared with the first one
+        void check_x(const TensorInfo& x, const TensorInfo& first) {
+            if (x.shape.size() < 2 || !same_lead(x.shape, first.shape)) bad_call("the leading dimensions differ: " + shape_text(first.shape) + " and " + shape_text(x.shape));
+            if (!same_type(x.format, first.format)) bad_call("the formats of X differ");
+            if (!elements(x.shape)) bad_call("X is empty");
+            if (x.shape.back() % 32) unsupported("K " + std::to_string(x.shape.back()) + " is not a multiple of 32 (values in the padding of the tiles could leak in)");
+        }
+        // N of a weight for this K
+        uint32_t columns_of(const Weight& w, uint64_t k) {
+            const Shape& s = w.stored.shape;
+            if (s.size() != 2 || s[w.turned ? 1 : 0] != k) bad_call("a weight has to be [K, N] with K " + std::to_string(k) + ", not " + shape_text(w.turned && s.size() == 2 ? Shape{s[1], s[0]} : s));
+            return s[w.turned ? 0 : 1];
+        }
+
+        Format out_of(const GemmOptions& o, Format x) { return o.out.value_or(x == Format::fp32 ? Format::fp32 : Format::bf16); }
+        // The numbers that all products share. mt: rows of tiles
+        Gemm start(const GemmOptions& o, Tested kernels, uint64_t mt, bool turned, Format x) {
+            check_fidelity(kernels, o.fidelity);
+            const auto& at = o.layout;
+            const std::array block{at.bm, at.bn, at.nbh, at.nbw, at.sh, at.sw};
+            if (std::count(block.begin(), block.end(), 0u) % block.size()) bad_call("a layout needs all of bm, bn, nbh, nbw, sh and sw, or none of them");
+            Gemm g{};
+            g.fidelity = uint32_t(o.fidelity), g.w_nk = turned, g.mt = tile_total(mt), g.at = o.layout;
+            g.out_bytes = tile_bytes_out(out_of(o, x));
+            return g;
+        }
+        Format out_of(const Gemm& g) { return g.out_bytes == 4096 ? Format::fp32 : Format::bf16; }
+        void add_output(Gemm& g, uint32_t n) {
+            if (!n) unsupported("N is 0");
+            g.nts.push_back(tiles_across(n));
+        }
+        Shape with_last(Shape s, uint32_t n) { return s.back() = n, s; }
+
+        Plan make(const TileMapGemmRequest& r, const Card& card) {
+            if (r.map > TileMap::permutation) bad_call("unknown map");
+            if (r.xs.empty()) bad_call("no inputs");
+            const Shape& x = r.xs[0].shape;
+            Segment q;
+            uint64_t k = 0, mt = 0;
+            Shape out;
+            if (r.map == TileMap::head_merge) {
+                if (r.xs.size() != 1 || x.size() != 4) bad_call("the heads are merged from one [B, H, M, D]");
+                check_x(r.xs[0], r.xs[0]);
+                q.map = 1, q.heads = x[1], q.tt = tiles_across(x[2]), q.dt = tiles_across(x[3]);
+                k = uint64_t{x[1]} * x[3], mt = times(x[0], q.tt), out = {x[0], x[2], 0};
+            } else {
+                for (const auto& v : r.xs) check_x(v, r.xs[0]), k += v.shape.back(), q.widths.push_back(tiles_across(v.shape.back()));
+                mt = rows_of(x), out = x;
+            }
+            if (r.map == TileMap::permutation) {  // one-to-one only: refuses out-of-range, duplicate and missing entries
+                std::vector<bool> seen(r.order.size() == k / 32 ? r.order.size() : 0);
+                for (const auto v : r.order) {
+                    if (v >= seen.size() || seen[v]) bad_call("the order of the columns of tiles is not one-to-one");
+                    seen[v] = true;
+                }
+                if (seen.size() != k / 32) bad_call("the order needs one entry for each of the " + std::to_string(k / 32) + " columns of tiles");
+                if (seen.size() > 200) unsupported("an order of more than 200 columns of tiles");
+                std::vector<uint32_t> where;
+                for (uint32_t i = 0; i < q.widths.size(); ++i) for (uint32_t j = 0; j < q.widths[i]; ++j) where.push_back(i << 24 | j);
+                q.map = 2;
+                for (const auto v : r.order) q.table.push_back(where[v]);
+            } else if (!r.order.empty()) {
+                bad_call("an order is only for the map `permutation`");
+            }
+            const uint32_t n = columns_of(r.w, k);
+            const uint32_t bytes = tile_bytes(r.xs[0]);
+            for (const auto& v : r.xs) if (v.format != r.xs[0].format) unsupported("bf16 and bfp8 inputs in one product");
+            Gemm g = start(r.options, Tested::gemm, mt, r.w.turned, r.xs[0].format);
+            if (r.xs.size() > 8) unsupported("more than 8 inputs");
+            q.kt = tiles_across(k), q.kb = r.options.kb;
+            if (r.map == TileMap::head_merge) q.widths = {q.kt};
+            g.segs = {q}, g.bytes = {{bytes, tile_bytes(r.w.stored)}};
+            add_output(g, n);
+            std::vector<TensorInfo> inputs = r.xs;
+            inputs.push_back(r.w.stored);
+            return finish(g, card, inputs, {{with_last(out, n), out_of(g)}});
+        }
+
+        Plan make(const SumGemmRequest& r, const Card& card) {
+            if (r.products.empty()) bad_call("no products");
+            const auto& first = r.products[0];
+            const auto n_of = [](const Weight& w) {
+                if (w.stored.shape.size() != 2) bad_call("a weight has to be [K, N], not " + shape_text(w.stored.shape));
+                return w.stored.shape[w.turned ? 0 : 1];
+            };
+            const uint32_t n = n_of(first.w);
+            for (const auto& p : r.products) {
+                if (n_of(p.w) != n || p.x.shape.empty() || !same_lead(p.x.shape, first.x.shape)) bad_call("the products of a sum have to have the same leading dimensions and the same N");
+            }
+            for (const auto& p : r.products) {
+                check_x(p.x, p.x), columns_of(p.w, p.x.shape.back());
+                tile_bytes(p.x), tile_bytes(p.w.stored);
+            }
+            for (const auto& p : r.products) if (p.w.turned != first.w.turned) unsupported("weights that are stored in different directions (KN and NK)");
+            if (r.products.size() > 4) unsupported("more than 4 products");
+            Gemm g = start(r.options, Tested::gemm, rows_of(first.x.shape), first.w.turned, first.x.format);
+            g.direct = r.direct;
+            add_output(g, n);
+            std::vector<TensorInfo> inputs, weights;
+            for (const auto& p : r.products) {
+                const Format round = p.round.value_or(p.x.format == Format::fp32 ? Format::fp32 : Format::bf16);
+                if (!plain(round)) unsupported("a product is rounded to bf16 or fp32");
+                Segment q;
+                q.kt = tiles_across(p.x.shape.back()), q.kb = p.kb ? p.kb : r.options.kb, q.round = round == Format::fp32, q.widths = {q.kt};
+                g.segs.push_back(q), g.bytes.emplace_back(tile_bytes(p.x), tile_bytes(p.w.stored));
+                inputs.push_back(p.x), weights.push_back(p.w.stored);
+            }
+            if (r.products.size() == 1 && !r.direct && !g.segs[0].round && out_of(g) == Format::fp32) unsupported("a single product that is rounded to bf16 and comes out in fp32");  // only a sum has a buffer in between
+            inputs.insert(inputs.end(), weights.begin(), weights.end());
+            return finish(g, card, inputs, {{with_last(first.x.shape, n), out_of(g)}});
+        }
+
+        Plan make(const MultiGemmRequest& r, const Card& card) {
+            if (r.ws.empty()) bad_call("no weights");
+            check_x(r.x, r.x);
+            for (const auto& w : r.ws) columns_of(w, r.x.shape.back());
+            for (const auto& w : r.ws) if (w.turned != r.ws[0].turned) unsupported("weights that are stored in different directions (KN and NK)");
+            for (const auto& w : r.ws) if (tile_bytes(w.stored) != tile_bytes(r.ws[0].stored)) unsupported("weights in different formats");
+            if (r.ws.size() > 8) unsupported("more than 8 outputs");
+            Gemm g = start(r.options, Tested::gemm, rows_of(r.x.shape), r.ws[0].turned, r.x.format);
+            Segment q;
+            q.kt = tiles_across(r.x.shape.back()), q.kb = r.options.kb, q.widths = {q.kt};
+            g.segs = {q}, g.bytes = {{tile_bytes(r.x), tile_bytes(r.ws[0].stored)}};
+            std::vector<TensorInfo> inputs{r.x}, outputs;
+            for (const auto& w : r.ws) {
+                const uint32_t n = columns_of(w, r.x.shape.back());
+                add_output(g, n), inputs.push_back(w.stored), outputs.push_back({with_last(r.x.shape, n), out_of(g)});
+            }
+            return finish(g, card, inputs, outputs);
+        }
+
+        Plan make(const MmMixRequest& r, const Card& card) {
+            const Shape &x = r.x.shape, &w = r.w.stored.shape;
+            if (w.size() != 2) bad_call("w has to be [S, R], not " + shape_text(w));
+            const uint32_t s = w[r.w.turned ? 1 : 0], n = w[r.w.turned ? 0 : 1];
+            const uint64_t all = elements(x), rows = s ? all / 32 / s : 0;  // rows of tiles of the stacked x
+            if (!s || !n || !r.q || !all || s % 32 || n % 32 || !whole_tiles(x) || rows * 32 * s != all || rows % r.q || (x.back() != s && x.back() != uint64_t{r.q} * s)) {
+                unsupported("shapes do not match: x " + shape_text(x) + ", w [" + std::to_string(s) + ", " + std::to_string(n) + "], Q " + std::to_string(r.q));
+            }
+            uint32_t p = 0;
+            if (r.w1) {
+                const Shape& f = r.w1->shape;
+                if (r.w1->format != Format::fp32 || f.size() != 2 || f[r.flip ? 0 : 1] != r.q || !elements(f) || std::max(f[0], f[1]) > 16) unsupported("w1 has to be fp32 [P, Q] with sides up to 16, not " + shape_text(f) + " for Q " + std::to_string(r.q));
+                p = f[r.flip ? 1 : 0];
+            }
+            if (!r.w1 && r.save_z) bad_call("without w1, Z is the output itself");
+            const Format out = out_of(r.options, r.x.format);
+            if (r.addend && (*r.addend != TensorInfo{r.sizes, Format::bf16} || out != Format::bf16)) unsupported("the addend and the output have to be bf16 in the same shape: " + shape_text(r.addend->shape) + " and " + shape_text(r.sizes));
+            Gemm g = start(r.options, Tested::lokr, rows, r.w.turned, r.x.format);
+            Segment q;
+            q.kt = s / 32, q.kb = r.options.kb, q.widths = {q.kt};
+            g.segs = {q}, g.bytes = {{tile_bytes(r.x), tile_bytes(r.w.stored)}};
+            add_output(g, n);
+            if (p) g.mix_p = p, g.mix_q = r.q, g.save = r.save_z, g.flip = r.flip;
+            g.add = r.addend.has_value();
+            std::vector<TensorInfo> inputs{r.x, r.w.stored}, outputs{{r.sizes, out}};
+            if (r.w1) inputs.push_back(*r.w1);
+            if (r.addend) inputs.push_back(*r.addend);
+            if (r.save_z) outputs.push_back({{tile_total(rows / r.q), r.q * 32, n}, Format::fp32});
+            const uint64_t made = times(p ? rows / r.q * p : rows, n / 32);
+            if (!whole_tiles(r.sizes) || elements(r.sizes) / 1024 != made) bad_call("the output has " + std::to_string(made) + " tiles, which is not " + shape_text(r.sizes));
+            return finish(g, card, inputs, outputs);
+        }
+
+        std::vector<ttnn::Tensor> run_all(const Request& request, const std::vector<ttnn::Tensor>& inputs) {
+            const Card card = card_of(inputs.empty() ? ttnn::Tensor() : inputs[0]);
+            return run(*std::visit([&](const auto& r) { return plan(r, card); }, request), inputs);
+        }
     }  // namespace
+
+    std::shared_ptr<const Plan> plan(const TileMapGemmRequest& request, const Card& card) { return remembered(request, card, make); }
+    std::shared_ptr<const Plan> plan(const SumGemmRequest& request, const Card& card) { return remembered(request, card, make); }
+    std::shared_ptr<const Plan> plan(const MultiGemmRequest& request, const Card& card) { return remembered(request, card, make); }
+    std::shared_ptr<const Plan> plan(const MmMixRequest& request, const Card& card) { return remembered(request, card, make); }
+
+    ttnn::Tensor tile_map_gemm(const std::vector<ttnn::Tensor>& xs, const Matrix& w, const GemmOptions& options, TileMap map, const std::vector<uint32_t>& order) {
+        TileMapGemmRequest r{{}, {info_of(w.stored), w.turned}, map, order, options};
+        for (const auto& x : xs) r.xs.push_back(info_of(x));
+        std::vector<ttnn::Tensor> inputs = xs;
+        inputs.push_back(w.stored);
+        return run_all(r, inputs).at(0);
+    }
+    ttnn::Tensor sum_gemm(const std::vector<Summand>& products, const GemmOptions& options, bool direct) {
+        SumGemmRequest r{{}, direct, options};
+        std::vector<ttnn::Tensor> inputs;
+        for (const auto& p : products) r.products.push_back({info_of(p.x), {info_of(p.w.stored), p.w.turned}, p.round, p.kb}), inputs.push_back(p.x);
+        for (const auto& p : products) inputs.push_back(p.w.stored);
+        return run_all(r, inputs).at(0);
+    }
+    std::vector<ttnn::Tensor> multi_gemm(const ttnn::Tensor& x, const std::vector<Matrix>& ws, const GemmOptions& options) {
+        MultiGemmRequest r{info_of(x), {}, options};
+        std::vector<ttnn::Tensor> inputs{x};
+        for (const auto& w : ws) r.ws.push_back({info_of(w.stored), w.turned}), inputs.push_back(w.stored);
+        return run_all(r, inputs);
+    }
+    std::vector<ttnn::Tensor> mm_mix(const ttnn::Tensor& x, const Matrix& w, const std::optional<ttnn::Tensor>& w1, uint32_t q, const Shape& sizes, const GemmOptions& options, bool flip, bool save_z, const std::optional<ttnn::Tensor>& addend) {
+        const auto maybe = [](const std::optional<ttnn::Tensor>& t) { return t ? std::optional(info_of(*t)) : std::nullopt; };
+        std::vector<ttnn::Tensor> inputs{x, w.stored};
+        if (w1) inputs.push_back(*w1);
+        if (addend) inputs.push_back(*addend);
+        return run_all(MmMixRequest{info_of(x), {info_of(w.stored), w.turned}, maybe(w1), q, sizes, flip, save_z, maybe(addend), options}, inputs);
+    }
 }  // namespace p150a

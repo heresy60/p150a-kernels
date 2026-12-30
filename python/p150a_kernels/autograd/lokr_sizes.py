@@ -9,8 +9,8 @@ The kernels see (w1 shape, w2 shape, how w2 is stored, tokens), not the model or
 If no block gives the same bits (for example because the stock block does not fit in L1 next to a large mix), y and dX are judged by the same error limit instead.
 If nothing passes, the size is refused (Unsupported) and the caller runs the stock operations. `piece` tells how many tokens the stock version can take at once.
 
-The result is stored in a file (FILE), so the next run takes the same path even if the timings differ. Sizes checked in advance are in configs/lokr/<card generation>.json.
-P150A_LOKR_SIZES=known refuses every size without a stored result instead of checking it. P150A_LOKR_FILE changes FILE."""
+The result is stored in a file (own()), so the next run takes the same path even if the timings differ. Sizes checked in advance are in configs/lokr/<chip>.json.
+P150A_LOKR_SIZES=known refuses every size without a stored result instead of checking it. P150A_LOKR_FILE names another file."""
 import json
 import os
 import statistics
@@ -22,16 +22,13 @@ from typing import NamedTuple
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from .. import config
 from ..backends import registry
-from ..config import Unsupported
+from ..config import BYTES, Unsupported
 from ..ops.lokr import fused_backward, mix, mm_mix
 from ..runtime import launch as core
 from . import retile
 
 LIMIT = 1.02  # error against fp64, relative to the stock version
-SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "lokr", config.HARDWARE + ".json")
-FILE = os.environ.get("P150A_LOKR_FILE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "p150a_kernels", f"lokr_{config.HARDWARE}.json")
 
 
 class Plan(NamedTuple):
@@ -49,6 +46,16 @@ PLANS = {}  # key -> Plan
 _forced = [None]
 
 
+def shipped():
+    """The file of the sizes that were checked in advance on this chip."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs", "lokr", core.card()[0] + ".json")
+
+
+def own():
+    """The file of the sizes that were checked on this computer."""
+    return os.environ.get("P150A_LOKR_FILE") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "p150a_kernels", f"lokr_{core.card()[0]}.json")
+
+
 def plan(w1, w2t, x):
     """Plan for one layer call. w1 [P, Q], w2t [S, R] (a transposed view if w2 is stored as [R, S]), x [.., T, Q*S]. Raises Unsupported if the stock operations should be used."""
     if _forced[0] is not None:
@@ -63,7 +70,7 @@ def stock_piece(w1, w2, turned, x):
     """Tokens the stock version can take at once for this size (0 = no limit). For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows)."""
     (s, r), t = w2.shape[::-1], x.numel() // x.shape[-1]
     try:
-        if not core.on_card(x) or t % 32 or not _by_hand(w1, s, r, turned, t) and core.fidelity() in config.TESTED["lokr"]:
+        if not core.on_card(x) or t % 32 or not _by_hand(w1, s, r, turned, t) and not core.refused_in("lokr", core.fidelity()):
             return _find(w1, (s, r), turned, w2.dtype, x).piece
         _acceptable(w1, s, r, t, w2.dtype, x)
         # The kernels were checked by hand for these sizes (or are not used in this fidelity), the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
@@ -79,7 +86,7 @@ def _by_hand(w1, s, r, turned, t):
 
 
 def _acceptable(w1, s, r, t, dtype, x):
-    if s % 32 or r % 32 or t % 32 or max(w1.shape) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in config.BYTES:
+    if s % 32 or r % 32 or t % 32 or max(w1.shape) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in BYTES:
         raise Unsupported(f"LoKr size not supported: w1 {w1.shape[0]}x{w1.shape[1]}, w2 {r}x{s}, {t} tokens, {x.dtype}")
 
 
@@ -91,7 +98,7 @@ def _stored(key, find, what):
     """The stored result for key. If there is none: find() on the card, once, and store it."""
     if key not in PLANS:
         if not PLANS:
-            PLANS.update(_load(SHIPPED, False) | _load(FILE, True))
+            PLANS.update(_load(shipped(), False) | _load(own(), True))
         if key not in PLANS:
             if os.environ.get("P150A_LOKR_SIZES") == "known":
                 raise Unsupported(f"LoKr size without a stored result: {key}")
@@ -128,7 +135,7 @@ def _near(key):
 def _version(build):
     """What a stored result depends on. The timings and the bits of the stock operations come from the backend, its TT-Metal and the chip; build: also from the kernels of this build."""
     b = registry.backend()
-    return {"backend": registry.name(), "version": b.version(), "tt-metal": b.metal_version(), "chip": config.HARDWARE, **({"kernels": b.build_id()} if build else {})}
+    return {"backend": registry.name(), "version": b.version(), "tt-metal": b.metal_version(), "chip": core.card()[0], **({"kernels": b.build_id()} if build else {})}
 
 
 def _load(path, build):
@@ -143,13 +150,14 @@ def _load(path, build):
 
 
 def _save(key, value):
+    path = own()
     try:
-        os.makedirs(os.path.dirname(FILE) or ".", exist_ok=True)
-        sizes = {k: v._asdict() for k, v in _load(FILE, True).items()} | {key: value._asdict()}
-        temporary = f"{FILE}.{os.getpid()}"
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        sizes = {k: v._asdict() for k, v in _load(path, True).items()} | {key: value._asdict()}
+        temporary = f"{path}.{os.getpid()}"
         with open(temporary, "w") as f:
             json.dump({"made with": _version(True), "sizes": sizes}, f, indent=0)
-        os.replace(temporary, FILE)
+        os.replace(temporary, path)
     except OSError as e:
         print(f"p150a_kernels: could not store the result, the size will be checked again next time: {e}", file=sys.stderr)
 

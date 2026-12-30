@@ -1,6 +1,6 @@
-"""Writes down real calls of all 13 kernels as Kohaku-TT runs them: configuration, inputs and outputs, bit for bit. replay.cpp runs the same calls without Kohaku-TT, torch and Python.
+"""Writes down real calls of all 13 kernels as Kohaku-TT runs them: the program, inputs and outputs, bit for bit. replay.cpp makes the same calls without Kohaku-TT, torch and Python. It knows them by the name of their folder.
 Uses the package PYTHONPATH points to, on the card.   record_calls.py FOLDER
-FOLDER/<call>/call.txt: "op NAME" and "spec NUMBERS", or "retile FORMAT SHAPE" for a kernel with a named request; "card CHIP COLUMNS ROWS BUDGET"; "in|out FORMAT RANK SHAPE FILE" for each tensor.
+FOLDER/<number>_<kernel function>_<case>/call.txt: "program NAME"; "card CHIP COLUMNS ROWS BUDGET"; "in|out FORMAT RANK SHAPE FILE" for each tensor.
 Values are row-major and little-endian, 2 bytes for bf16 and 4 for fp32. A bfp8 tensor is written as the bf16 values the card reads from it, which hold them exactly."""
 import os
 import shutil
@@ -14,7 +14,6 @@ from kohakutt.block_float import block_float_
 import p150a_kernels as pk
 from p150a_kernels import addcast, core, lora as LO, lokr as L, rotate
 from p150a_kernels.backends import registry
-from p150a_kernels.config import BUDGET, HARDWARE
 from p150a_kernels.ops import attention_ring as ring, elementwise as EL, norm as N
 from p150a_kernels.ops.retile import retile
 
@@ -22,40 +21,31 @@ torch.set_grad_enabled(False)
 dev, g, bf, f32 = kohakutt.device(0), torch.Generator().manual_seed(36), torch.bfloat16, torch.float32
 folder, seen, done, name = sys.argv[1], set(), 0, ""
 shutil.rmtree(folder, ignore_errors=True) if os.path.basename(os.path.normpath(folder)) == "replay" else os.makedirs(folder)
-real_launch, real_call = core.launch, core.call
+real_call = core.call
 
 
-def write(op, line, inputs, outputs):
+def call(op, *args):
+    """The real call. Its tensors are written in the order of the arguments, which is that of the plan."""
     global done
+    with core.watch() as plans:
+        out = real_call(op, *args)
     path = f"{folder}/{done:02d}_{op}_{name.replace(' ', '_')}"
     os.makedirs(path)
-    lines = [*line, f"card {HARDWARE} {core.grid_key()[0]} {core.grid_key()[1]} {BUDGET}"]
-    for kind, tensors in (("in", inputs), ("out", outputs)):
+    lines = [f"program {plans[-1].name}", "card " + " ".join(map(str, core.card()))]
+    inputs = [t for a in args for t in (a if isinstance(a, (list, tuple)) else [a]) if isinstance(t, torch.Tensor)]
+    for kind, tensors in (("in", inputs), ("out", out)):
         for i, t in enumerate(tensors):
             fmt = "bfp8" if core.storage_format(t) == "bfp8" else {bf: "bf16", f32: "fp32"}[t.dtype]
             t.cpu().contiguous().view(torch.int32 if t.dtype == f32 else torch.int16).numpy().tofile(f"{path}/{kind}{i}.bin")
             lines.append(f"{kind} {fmt} {t.dim()} {' '.join(map(str, t.shape))} {kind}{i}.bin")
     with open(path + "/call.txt", "w") as f:
         f.write("\n".join(lines) + "\n")
-    seen.add(op)
+    seen.add(plans[-1].name.split(",")[0])
     done += 1
-
-
-def launch(op, tensors, spec, sizes, scalars):
-    out = real_launch(op, tensors, spec, sizes, scalars)
-    write(op, [f"op {op}", "spec " + " ".join(map(str, spec))], tensors, out)
     return out
 
 
-def call(op, *args):
-    out = real_call(op, *args)
-    if op == "retile":
-        a, sizes, dtype = args
-        write(op, [f"retile {({bf: 'bf16', f32: 'fp32'})[dtype]} {' '.join(map(str, sizes))}"], [a], out)
-    return out
-
-
-core.launch, core.call = launch, call
+core.call = call
 
 
 def r(*s, dt=bf, k=None):

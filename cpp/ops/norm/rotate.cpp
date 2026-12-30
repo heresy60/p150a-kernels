@@ -1,5 +1,7 @@
 // rotate: half-split rotary embedding, out = x*cos + S(x)*sin, where S swaps the two halves of a head of width 128. x and out are bf16, the tables fp32.
 // A head is a group of 4 tiles, so the partner of tile j is tile (j + 2) % 4 of the group: swapping only means using another tile. Tile i of x goes to tile i of the output, which may have another shape.
+#include "p150a/remember.hpp"
+#include "p150a/run.hpp"
 #include "p150a/tiles.hpp"
 
 #include <sstream>
@@ -9,36 +11,21 @@ namespace p150a {
         using namespace tt::tt_metal;
         constexpr uint32_t cb_x = 0, cb_cos = 1, cb_sin = 2, cb_out = 16, group = 4, depth = 2;
         constexpr auto small = tt::DataFormat::Float16_b, wide = tt::DataFormat::Float32;
-        // Configuration: number of groups
         struct Rotate {
             uint32_t groups, tiles;
             Split split;
             uint32_t l1;
         };
-        Rotate plan(const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-            Reader r{spec};
-            Rotate p{};
-            p.groups = r.u(), p.tiles = tile_total(uint64_t{p.groups} * group);
-            r.end();
-            p.split = split_units(p.groups, 1, gx * gy);
-            p.l1 = group * depth * 2 * (tt::tile_size(small) + tt::tile_size(wide));
-            if (p.l1 > budget) fail("no plan fits in L1");
-            return p;
-        }
-        std::string text(const Rotate& p, uint32_t gx, uint32_t gy) {
+        std::string text(const Rotate& p, const Card& card) {
             std::ostringstream o;
-            o << "rotate device " << gx << "x" << gy << " cores " << p.split.cores << " groups " << p.split.base << "+" << p.split.extra << " cb " << p.l1;
+            o << "rotate" << device_text(card) << p.split.cores << " groups " << p.split.base << "+" << p.split.extra << " cb " << p.l1;
             return o.str();
         }
-        std::string explain(const Spec& s, uint32_t gx, uint32_t gy, uint32_t b) { return text(plan(s, gx, gy, b), gx, gy); }
 
         // Tensors: x, cos, sin, output
-        ProgramDescriptor build(const Spec& spec, const std::vector<ttnn::Tensor>& t, std::string& plan_text) {
-            const Topology topo(t.at(0));
-            const Rotate p = plan(spec, topo.gx, topo.gy, budget());
-            plan_text = text(p, topo.gx, topo.gy);
+        ProgramDescriptor build(const Rotate& p, uint32_t gx, const std::vector<ttnn::Tensor>& t) {
             check_tensors(t, {{small, p.tiles}, {wide, p.tiles}, {wide, p.tiles}, {small, p.tiles}});
-            const Placed on = place(p.split, topo.gx);
+            const Placed on = place(p.split, gx);
             ProgramDescriptor desc;
             add_cb(desc, on.all, cb_x, group * depth, small), add_cb(desc, on.all, cb_cos, group * depth, wide), add_cb(desc, on.all, cb_sin, group * depth, wide), add_cb(desc, on.all, cb_out, group * depth, small);
             const auto address = [&](size_t i) { return static_cast<uint32_t>(t[i].buffer()->address()); };
@@ -51,6 +38,28 @@ namespace p150a {
             desc.kernels.push_back(k);
             return desc;
         }
-        const bool registered = add_op("rotate", build, explain);
+
+        Plan make(const RotateRequest& r, const Card& card) {
+            constexpr uint32_t head = group * 32;
+            const uint64_t n = elements(r.x.shape);
+            if (r.x.format != Format::bf16 || r.cos.format != Format::fp32 || !n || !elements(r.sizes) || !whole_tiles(r.x.shape, head) || !whole_tiles(r.sizes, head)) {
+                unsupported("rotate: x in bf16, tables in fp32, heads of 128 values and a multiple of 32 rows, not " + shape_text(r.x.shape) + " -> " + shape_text(r.sizes));
+            }
+            const Shape& table = r.cos.shape;
+            if (r.sin != r.cos || !whole_tiles(table) || table.back() != head || elements(table) != n || elements(r.sizes) != n) {
+                bad_call("rotate: shapes or formats do not match: x " + shape_text(r.x.shape) + ", tables " + shape_text(table) + " and " + shape_text(r.sin.shape) + " -> " + shape_text(r.sizes));
+            }
+            Rotate p{tile_total(n / (32 * head)), tile_total(n / 1024), {}, group * depth * 2 * (tt::tile_size(small) + tt::tile_size(wide))};
+            p.split = split_units(p.groups, 1, card.columns * card.rows);
+            if (p.l1 > card.budget) unsupported("rotate: no plan fits in L1");
+            return planned(card, "rotate", {p.groups}, text(p, card), {r.x, r.cos, r.sin}, {{r.sizes, Format::bf16}}, [p, gx = card.columns](const std::vector<ttnn::Tensor>& t) { return build(p, gx, t); });
+        }
     }  // namespace
+
+    std::shared_ptr<const Plan> plan(const RotateRequest& request, const Card& card) { return remembered(request, card, make); }
+
+    ttnn::Tensor rotate(const ttnn::Tensor& x, const ttnn::Tensor& cos, const ttnn::Tensor& sin, const Shape& sizes) {
+        const Card card = card_of(x);
+        return run(*plan(RotateRequest{info_of(x), info_of(cos), info_of(sin), sizes}, card), {x, cos, sin}).at(0);
+    }
 }  // namespace p150a

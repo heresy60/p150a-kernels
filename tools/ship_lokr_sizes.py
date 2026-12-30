@@ -3,12 +3,8 @@ import json
 import os
 import sys
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, HERE + "/python")
-from p150a_kernels import config  # noqa: E402
-
-path = f"{HERE}/python/p150a_kernels/configs/lokr/{config.HARDWARE}.json"
 found = json.load(open(sys.argv[1]))
+path = f"{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/python/p150a_kernels/configs/lokr/{found['made with']['chip']}.json"
 made = {k: v for k, v in found["made with"].items() if k != "kernels"}  # the package is tested together with its kernels, so only the other side can differ
 old = json.load(open(path)) if os.path.exists(path) else {"made with": made, "sizes": {}}
 if old["made with"] != made:

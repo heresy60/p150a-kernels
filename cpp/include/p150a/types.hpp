@@ -7,11 +7,23 @@
 #include <vector>
 
 namespace p150a {
-    enum class Format : uint8_t { bf16, fp32, bfp8 };
+    using Shape = std::vector<uint32_t>;
+    // How the values of a tensor are stored. No kernel takes `other`, it stands for everything else that a tensor can be.
+    enum class Format : uint8_t { bf16, fp32, bfp8, other };
+    // An fp32 value in a request. Two of them are the same if their bits are: a request is a key in the table of plans, and with the usual comparison NaN would find the plan of another value.
+    struct Real {
+        float value = 0;
+        constexpr Real(float v = 0) : value(v) {}
+        constexpr operator float() const { return value; }
+        friend std::strong_ordering operator<=>(const Real& a, const Real& b) { return std::strong_order(a.value, b.value); }
+        friend bool operator==(const Real& a, const Real& b) { return (a <=> b) == 0; }
+    };
+    // How many digits a product looks at. Only the requests of kernels whose values depend on it have one. It has no default: `missing`, which is what a forgotten one becomes, is a wrong call.
+    enum class Fidelity : uint8_t { LoFi, HiFi2, HiFi3, HiFi4, missing };
 
     // The shape before padding: 63 tokens are 63, although they take as many tiles as 64.
     struct TensorInfo {
-        std::vector<uint32_t> shape;
+        Shape shape;
         Format format = Format::bf16;
         auto operator<=>(const TensorInfo&) const = default;
     };

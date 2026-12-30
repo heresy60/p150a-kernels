@@ -4,39 +4,23 @@
 
 #include <filesystem>
 #include <map>
-#include <memory>
 #include <mutex>
 #include <sstream>
 
 #include <tt-metalium/circular_buffer_constants.h>
 
+#include "p150a/checks.hpp"
+#include "p150a/stats.hpp"
+
 namespace p150a {
     namespace {
-        struct Op {
-            BuildFn build;
-            ExplainFn explain;
-        };
         struct Run {
             uint64_t calls = 0;
             std::string plan;
         };
-        std::map<std::string, Op>& ops() {
-            static std::map<std::string, Op> m;
-            return m;
-        }
-        // Two locks, because a backend may build the program while it registers it: define() then holds the first one, and the program takes the second.
-        std::mutex names_mutex, runs_mutex;
-        std::map<std::string, std::string> names;  // configuration text -> registered name
+        std::mutex runs_mutex;
         std::map<std::string, Run> runs;
-        uint32_t bytes_per_core = 0;
-        Registrar registrar = nullptr;
-        const Op& find(const std::string& op) {
-            const auto it = ops().find(op);
-            if (it == ops().end()) {
-                fail("unknown operation " + op);
-            }
-            return it->second;
-        }
+
         // Circular buffers lie one after the other from the start of the free L1. They may reach up to the lowest live L1 tensor. TT-Metal checks this too, but its message does not say which kernel it was.
         // Throws instead of planning again: another plan can have another K block and then other last digits.
         void check_room(const std::string& op, const tt::tt_metal::ProgramDescriptor& desc, const ttnn::Tensor& on, const std::string& plan) {
@@ -70,22 +54,6 @@ namespace p150a {
         }
     }  // namespace
 
-    bool add_op(const std::string& op, BuildFn build, ExplainFn explain) {
-        ops()[op] = {build, explain};
-        return true;
-    }
-    void set_registrar(Registrar r) {
-        registrar = r;
-    }
-    void set_budget(uint32_t bytes) {
-        bytes_per_core = bytes;
-    }
-    uint32_t budget() {
-        if (!bytes_per_core) {
-            fail("no budget set");
-        }
-        return bytes_per_core;
-    }
     // The device kernels lie in kernels/ next to this library, wherever the two were copied to.
     std::string kernel_path(const std::string& file) {
         static const std::string dir = [] {
@@ -100,57 +68,36 @@ namespace p150a {
         return dir + "/" + file;
     }
 
-    std::string name_of(const std::string& op, const Spec& spec) {
-        std::ostringstream key;
-        key << "p150a::" << op;
-        for (const auto v : spec) {
-            key << "," << v;
-        }
-        return key.str();
-    }
-
-    Program finished(const std::string& name, const std::string& op, std::function<tt::tt_metal::ProgramDescriptor(const std::vector<ttnn::Tensor>&, std::string&)> build) {
-        return [=](const std::vector<ttnn::Tensor>& tensors) {
-            std::string plan;
-            auto desc = build(tensors, plan);
-            check_room(op, desc, tensors.at(0), plan);
+    Plan planned(
+        const Card& card, const std::string& op, const Spec& spec, const std::string& text, std::vector<TensorInfo> inputs, std::vector<TensorInfo> outputs,
+        std::function<tt::tt_metal::ProgramDescriptor(const std::vector<ttnn::Tensor>&)> build
+    ) {
+        check_pages(inputs), check_pages(outputs);
+        std::string name = "p150a::" + op;
+        for (const auto v : spec) name += "," + std::to_string(v);
+        return {card, name, text, std::move(inputs), std::move(outputs), [=](const std::vector<ttnn::Tensor>& tensors) {
+            auto desc = build(tensors);
+            check_room(op, desc, tensors.at(0), text);
             // The program caches of TT-NN and Kohaku-TT do not look at the number of arguments and just swap them in. This makes a different count a different program.
             for (auto& k : desc.kernels) {
                 size_t most = 0;
-                for (const auto& [core, list] : k.runtime_args) {
-                    most = std::max(most, list.size());
-                }
+                for (const auto& [core, list] : k.runtime_args) most = std::max(most, list.size());
                 k.defines.emplace_back("P150A_ARGS", std::to_string(k.common_runtime_args.size()) + "_" + std::to_string(most));
             }
-            std::lock_guard inner(runs_mutex);
+            std::lock_guard lock(runs_mutex);
             auto& run = runs[name];
             ++run.calls;
-            run.plan = plan;
+            run.plan = text;
             return desc;
-        };
+        }};
     }
 
-    Program program(const std::string& op, const Spec& spec) {
-        const BuildFn build = find(op).build;
-        return finished(name_of(op, spec), op, [=](const std::vector<ttnn::Tensor>& tensors, std::string& plan) { return build(spec, tensors, plan); });
-    }
+    std::string device_text(const Card& card) { return " device " + std::to_string(card.columns) + "x" + std::to_string(card.rows) + " cores "; }
 
-    std::string define(const std::string& op, const Spec& spec) {
-        const std::string name = name_of(op, spec);
-        std::lock_guard lock(names_mutex);
-        if (names.count(name)) {
-            return name;
-        }
-        if (!registrar) {
-            fail("no backend to register the program with");
-        }
-        registrar(name, program(op, spec));
-        names[name] = name;
-        return name;
-    }
-
-    std::string explain(const std::string& op, const Spec& spec, uint32_t gx, uint32_t gy, uint32_t budget) {
-        return find(op).explain(spec, gx, gy, budget);
+    std::string literal(float v) {
+        std::ostringstream o;
+        o << std::hexfloat << v << "f";
+        return o.str();
     }
 
     std::string stats() {

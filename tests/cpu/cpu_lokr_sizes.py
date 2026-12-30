@@ -12,6 +12,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from p150a_kernels.autograd import lokr_sizes as L
+from p150a_kernels.backends import kohakutt
 from p150a_kernels.backends.kohakutt import stock
 from p150a_kernels.config import Unsupported
 
@@ -153,9 +154,9 @@ class Card(torch.Tensor):  # looks like a card tensor
 
 
 L.core.grid_key = lambda: (11, 10)
-L.registry.backend = lambda: type("B", (), {"DEVICE_TYPE": "tt", "synchronize": staticmethod(lambda: None), "lokr_by_hand": staticmethod(lambda *a: RULE[0](*a)), "version": staticmethod(lambda: VERSION[0]), "metal_version": staticmethod(lambda: METAL[0]), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
+L.registry.backend = lambda: type("B", (), {"DEVICE_TYPE": "tt", "library": staticmethod(kohakutt.library), "card": staticmethod(lambda: (CHIP[0], 11, 10, 1343488)), "synchronize": staticmethod(lambda: None), "lokr_by_hand": staticmethod(lambda *a: RULE[0](*a)), "version": staticmethod(lambda: VERSION[0]), "metal_version": staticmethod(lambda: METAL[0]), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
 L.registry.name = lambda: NAME[0]
-NAME, VERSION, METAL, RULE = ["one"], ["1"], ["v1"], [lambda *a: None]
+NAME, VERSION, METAL, CHIP, RULE = ["one"], ["1"], ["v1"], ["blackhole"], [lambda *a: None]
 BUILD, LEVEL, made = ["a"], ["HiFi2"], []
 
 
@@ -165,7 +166,7 @@ class Stand(Fake):
         Fake.__init__(self)
 
 
-L.Measure, L.SHIPPED = Stand, TMP + "/none.json"
+L.Measure, L.shipped = Stand, lambda: TMP + "/none.json"
 card = lambda t, k=2048: torch.zeros(1, t, k, dtype=torch.bfloat16).as_subclass(Card)
 first = L.plan(w1, w(256, 128), card(64))
 L.plan(w1, w(256, 128), card(64))
@@ -189,7 +190,7 @@ L.PLANS.clear()
 BUILD[0] = "b"
 L.plan(w1, w(256, 128), card(64))
 check("other kernels: checked again", len(made) == 3)
-keys = lambda: set(L._load(L.FILE, True))
+keys = lambda: set(L._load(L.own(), True))
 check("the key of a HiFi2 result has no fidelity in it", keys() == {"11x10|8x8|128x256|rs|64"}, keys())
 LEVEL[0] = "HiFi4"
 L.plan(w1, w(256, 128), card(64))
@@ -209,13 +210,10 @@ L.PLANS.clear()
 check("a result of another build is checked again", L.plan(w1, w(256, 128), card(64)) == first and made.pop()[2:6] == (256, 128, False, 64) and len(made) == 3, made)
 check("and replaces the file of that build", keys() == {"11x10|8x8|128x256|rs|64"} and L._version(True)["kernels"] == "d", keys())
 stored = keys()
-for what, box in (("backend", NAME), ("backend version", VERSION), ("TT-Metal", METAL), ("kernel build", BUILD)):  # one field at a time, the file stays the same
+for what, box in (("backend", NAME), ("backend version", VERSION), ("TT-Metal", METAL), ("kernel build", BUILD), ("chip", CHIP)):  # one field at a time, the file stays the same
     before, box[0] = box[0], "other"
     other, box[0] = keys(), before
     check(f"a result of another {what} is not used, the own one is", stored and other == set() and keys() == stored, (other, keys()))
-chip, L.config.HARDWARE = L.config.HARDWARE, "other"
-other, L.config.HARDWARE = keys(), chip
-check("a result of another chip is not used, the own one is", other == set() and keys() == stored, (other, keys()))
 real, L.registry.backend = L.registry.backend, lambda: type("B", (real(),), {"synchronize": staticmethod(late)})
 
 
