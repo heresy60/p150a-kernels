@@ -62,6 +62,14 @@ def launch(op, tensors, spec, sizes, scalars):
     return library.launch(op, tensors, spec, sizes, scalars)
 
 
+def call(name, *args):
+    """An operation that checks, plans and queues in C++. A call that the kernel cannot take comes back with the reason, and nothing was queued. A wrong call raises ValueError by itself."""
+    out, refused = getattr(ops(), name)(*args)
+    if refused:
+        raise Unsupported(refused)
+    return out
+
+
 def tiles(n):
     return (n + 31) // 32
 

@@ -2,22 +2,17 @@
 
 (S, 32, m*n) and (S, m*32, n), the m slices of the last axis stacked along the front axis, have the same row-major tile order when n is a multiple of 32:
 tile (s, r*w + c) == tile (s, r, c), w = n/32. So on the card the work of cat is just a change of label. On the CPU the same value is computed with chunk + cat (the reference)."""
-import math
-
 import torch
 
-from ..config import BYTES, SCALAR, Unsupported
 from ..runtime import launch as core
 
 
 def retile(a, sizes, dtype):
     """Tile i of a -> tile i of a new tensor of shape sizes and dtype (bf16 or fp32). Both have the same number of tiles, and their last two dimensions are multiples of 32."""
-    if a.dtype not in SCALAR or dtype not in SCALAR or core.storage_format(a).startswith("bfp"):
-        raise Unsupported("only bf16 and fp32")
-    if min(a.dim(), len(sizes)) < 2 or not a.numel() or a.numel() != math.prod(sizes) or any(v % 32 for v in (*a.shape[-2:], *sizes[-2:])):
-        raise Unsupported(f"shapes with the same tiles and last dimensions that are multiples of 32, not {tuple(a.shape)} -> {tuple(sizes)}")
-    fp32 = lambda t: int(BYTES[t] == 4096)
-    return core.launch("retile", [core.plain(a)], [a.numel() // 1024, fp32(a.dtype), fp32(dtype)], [len(sizes), *sizes], [SCALAR[dtype]])[0]
+    whole = core.plain(a)
+    if whole is not a and core.storage_format(a).startswith("bfp"):  # the copy of a view is bf16, so C++ would not see it
+        raise core.Unsupported("p150a_kernels: retile: only bf16 and fp32")
+    return core.call("retile", whole, list(sizes), dtype)[0]
 
 
 def stack(x, m, dtype):

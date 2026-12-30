@@ -88,6 +88,15 @@ if os.path.exists(built + "/_build.json"):
     check("built device kernels equal their sources", record["kernels"] == source and all(hashlib.sha256(open(f"{built}/kernels/{f}", "rb").read()).hexdigest() == h for f, h in source.items()), "run tools/build.sh again")
 else:
     check("build record", False, "run tools/build.sh first")
+# The common library has to build and run where there is no Python, no torch and no Kohaku-TT
+scripts = [ROOT + "/tools/" + f for f in ("flags.sh", "build_common.sh", "install.sh", "fetch_tt_metal.sh")]
+code = {os.path.basename(f): re.sub(r"(?m)(^|\s)#.*", "", open(f).read()) if os.path.exists(f) else None for f in scripts}
+leak = [f for f, text in code.items() if text is None or re.search(r"python|\$PY\b", text)]
+check("the scripts that build the common library exist and call no Python", not leak, leak)
+needed = re.findall(r"NEEDED.*\[(.*)\]", subprocess.run(["readelf", "-d", built + "/libp150a_kernels.so"], capture_output=True, text=True).stdout)
+check("the common library needs TT-NN and neither Kohaku-TT nor torch nor Python", any("ttnn" in n for n in needed) and not re.search("ktt|kohaku|torch|python|libc10", " ".join(needed)), needed)
+leak = [os.path.relpath(f, ROOT) for f in glob.glob(ROOT + "/cpp/**/*pp", recursive=True) + glob.glob(ROOT + "/tests/ttsim/*") if "set_kernel_dir" in open(f).read()]
+check("nobody has to tell the common library where its device kernels are", not leak, leak)
 from p150a_kernels.runtime import tune  # noqa: E402
 
 wrong = [f for f in glob.glob(tune.DIR + "/*.json") if any(not k.startswith(os.path.basename(f)[:-5] + "|") for k in json.load(open(f)))]

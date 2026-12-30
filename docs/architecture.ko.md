@@ -19,7 +19,7 @@
 | `tests/`, `benchmarks/`, `examples/`, `tools/` | 시험, 커널 단독 측정과 배치 찾기, 예제, 빌드와 실행 |
 
 ## 한 번 부르면 일어나는 일
-1. `ops/`가 모양과 형식을 확인하고, 커널 설정을 정수 목록(spec)으로 만든다.
+1. `ops/`가 모양과 형식을 확인하고, 커널 설정을 정수 목록(spec)으로 만든다. `retile`은 이 일과 다음 단계를 C++ 라이브러리가 한다("Kohaku-TT 없이 쓰기" 참고). 다른 커널도 이렇게 바꿔 간다.
 2. `runtime/launch.py`가 같은 설정으로 배치를 먼저 세워 본다. 코어 격자나 L1에 맞지 않으면 카드에 넣지 않고 `Unsupported`를 낸다. 가능한 배치가 여럿이면 행렬곱은 그 모양을 재 둔 배치가 있을 때 그것을 쓰고, 묶은 LoKr 역전파는 예상 비용이 가장 낮은 것을 고른다. 비용에는 L1이 모자라 DRAM에서 다시 읽어야 하는 양도 들어간다.
 3. C++ 쪽(`cpp/ops/`)이 코어 배치, 버퍼, 인자를 정해 프로그램을 만든다. 같은 설정은 프로그램 캐시에서 다시 쓴다.
 4. 카드 커널이 DRAM의 타일을 직접 읽어 계산하고 결과를 쓴다. 입력은 줄과 열마다 코어 하나가 읽어 나머지에 나눠 준다. 어텐션 고리는 멀티캐스트를 쓰지 않고 코어마다 묶음을 다음 코어에 넘긴다.
@@ -42,12 +42,24 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 
 ## 백엔드 경계
 - 커널은 특정 백엔드에 묶이지 않는다. Kohaku-TT에 의존하는 코드는 `cpp/bindings/kohakutt/`와 `python/p150a_kernels/backends/kohakutt/`에만 둔다.
-- `tools/build.sh`는 라이브러리 두 개를 만든다. `libp150a_kernels.so`는 공용 C++(`cpp/core/`, `cpp/ops/`)이고 TT-Metal과 TT-NN에만 링크한다. `_ktt_native.so`와 torch에는 링크하지 않는다. `_p150a.so`는 Kohaku-TT 연결부이고 앞의 것을 불러 쓴다. 다른 백엔드를 붙이려면 프로그램을 등록하는 함수를 넘겨주는(`set_registrar`) 연결부를 따로 만든다.
+- `tools/build.sh`는 라이브러리 두 개를 만든다. `libp150a_kernels.so`는 공용 C++(`cpp/core/`, `cpp/ops/`)이고 TT-Metal과 TT-NN에만 링크한다. `_ktt_native.so`와 torch에는 링크하지 않는다. `_p150a.so`는 Kohaku-TT 연결부이고 앞의 것을 불러 쓴다. 다른 백엔드를 붙이려면 연결부를 따로 만든다. 연결부는 프로그램을 등록하는 함수를 넘겨주고(`set_registrar`), `retile`은 `plan()`이 준 계획의 `Plan::build`를 직접 등록한다.
 - `cpp/core/`, `cpp/ops/`, `cpp/include/`, `cpp/primitives/`의 코드에 kohaku, ktt, torch가 나오면 `tests/run.sh cpu`가 실패한다. 주석에는 써도 된다.
 - 공용 파이썬 코드는 `registry.backend()`가 준 모듈의 정해진 이름만 쓴다. 목록은 `backends/kohakutt/__init__.py` 맨 위에 있다. 텐서가 카드에 있는지는 `launch.on_card`로 묻는다. 장치 이름이 `tt`인 것은 Kohaku-TT뿐이기 때문이다.
 - 백엔드는 처음 쓸 때 한 번 정한다(`P150A_KERNELS_BACKEND`, 기본 `kohakutt`). 모르는 이름은 오류고, 다른 백엔드나 CPU로 조용히 넘어가지 않는다.
-- 공용 C++도 TT-Metal과 TT-NN의 형식은 쓴다. 다른 백엔드에서 같은 바이너리가 그대로 돈다는 뜻은 아니다.
+- 공용 C++은 TT-Metal과 TT-NN의 형식을 쓴다. 같은 바이너리는 빌드할 때 링크한 TT-NN과만 돈다.
 - bfp8 가중치를 풀지 않고 넘기려고, 이 프로세스 안에서만 kohakutt 함수 하나의 자리를 바꾼다. 검증한 빌드가 아니면 켜지지 않는다.
+
+## Kohaku-TT 없이 쓰기
+공용 라이브러리는 혼자서도 돈다. C++에서 TT-NN과 TT-Metal v0.81.1만으로 부르고, Kohaku-TT와 torch, 파이썬은 필요 없다.
+
+- `tools/install.sh wheel 폴더`가 헤더(`include/p150a/`)와 `lib/libp150a_kernels.so`, 그 옆의 카드 커널을 한 폴더에 모은다. 폴더는 옮겨도 된다. `tests/cpp/consumer/`는 이 저장소의 다른 것을 쓰지 않는 프로젝트다.
+- `wheel`은 Kohaku-TT 휠에 든 TT-NN에 링크한다. 대신 `tools/fetch_tt_metal.sh`가 출력한 폴더를 주면 TT-Metal 공식 배포본에 링크한다. 라이브러리는 함께 돌 TT-NN을 상대로 빌드해야 한다. 공식 배포본에는 Open MPI와 hwloc(우분투의 `libopenmpi3t64`, `libhwloc15`)이 필요하다. TT-Metal은 프로세스가 하나여도 MPI를 시작하고, 그때 `orted`라는 프로그램을 찾는다. `OMPI_MCA_ess_singleton_isolated=1`을 주거나 `openmpi-bin`을 설치한다. 시험한 것은 앞의 설정이다.
+- 그런 프로젝트는 `-std=c++20 -DFMT_HEADER_ONLY=1 -DSPDLOG_FMT_EXTERNAL`과 헤더 폴더 세 개로 컴파일한다. 설치 폴더의 `include/`, 공식 배포본의 `usr/include`, 그리고 배포본에 들어 있지 않은 nlohmann/json(우분투의 `nlohmann-json3-dev`)이다. 링크할 것은 `libp150a_kernels.so`, `_ttnncpp.so`, `libtt_metal.so`, `libtt_stl.so`다. 명령 전체는 `tests/cpp/consumer/run.sh`에 있다. 휠에는 헤더가 없다. 휠을 쓸 때는 같은 버전의 TT-Metal 헤더를 따로 구한다. 여기서는 `tools/fetch_headers.sh`가 받는다.
+- 호출은 세 단계다. 요청(`requests.hpp`)에 원하는 것을 적는다. `plan()`이 그것을 검사하고 일을 나눈다. 여기까지는 카드가 필요 없다. `run()`(`run.hpp`)이 출력을 만들고 `ttnn::generic_op`로 프로그램을 시작한다. `p150a::retile(x, sizes, format)`은 셋을 한 번에 한다.
+- 커널이 못 하는 요청은 `p150a::Unsupported`를 던진다. 부른 쪽은 이것을 받아 다른 길로 갈 수 있다. 호출 자체가 틀렸으면 `p150a::BadCall`이다.
+- 이름 있는 요청은 아직 `retile`에만 있다. 나머지 커널의 검사와 배치 고르기는 파이썬에 있다. 이 저장소 안에서는 파이썬이 만든 정수 목록으로 C++에서도 같은 프로그램을 돌릴 수 있다. 그 헤더는 설치 폴더에 들어가지 않는다. `tests/cpp/record_calls.py`가 13개 커널의 호출을 Kohaku-TT로 기록하고, `tests/cpp/replay.cpp`가 카드에서 같은 비트를 얻는다.
+- `run()`은 다른 TT-NN 연산처럼 카드를 기다리지 않는다. 시험한 조건은 카드 1장, 명령 대기열 1개, DRAM의 텐서(interleaved, 32x32 타일)다. 프로그램 캐시를 켜고 끈 경우, 50번의 호출이 대기열에서 기다리는 경우, 카드가 읽기 전에 입력을 놓은 경우, 카드를 닫았다가 다시 연 경우를 보았다.
+- `tests/run.sh cpp`는 이 시험을 카드 없이 Tenstorrent의 시뮬레이터 ttsim에서 돌린다. 시뮬레이터는 어텐션 고리를 돌리지 못하므로 어텐션은 카드에서만 시험한다(`tests/run.sh card`).
 
 ## 커널을 쓰는 언어
 새 커널은 C++로만 만든다. 호스트 코드는 `cpp/ops/<계열>/`에, 카드 코드는 그 안의 `kernels/`에 둔다. Kohaku-TT의 커널 DSL은 쓰지 않는다. DSL 커널은 그 백엔드에서만 돌기 때문이다. 옮기기 전 `norm_rotate`의 DSL판은 `card_norm_rotate_dsl.py`의 비교에 쓰려고 `tests/card/norm_rotate_dsl.py`에 둔다.

@@ -3,6 +3,7 @@
 #include <functional>
 
 #include "common.hpp"
+#include "plan.hpp"
 #include "registry.hpp"
 
 namespace p150a {
@@ -18,9 +19,14 @@ namespace p150a {
     uint32_t budget();
 
     // Registers a finished program with the backend. bindings/<backend> sets it when the library is loaded.
-    using Program = std::function<tt::tt_metal::ProgramDescriptor(const std::vector<ttnn::Tensor>&)>;
     using Registrar = void (*)(const std::string& name, Program program);
     void set_registrar(Registrar r);
+
+    // The program of one configuration. Registers nothing: that is for a backend that keeps programs by name (define).
+    std::string name_of(const std::string& op, const Spec& spec);
+    Program program(const std::string& op, const Spec& spec);
+    // What every program does around its own build, which returns the descriptor and writes the plan: it refuses if less L1 is free than the plan needs, adds the argument counts to the kernels and counts the call.
+    Program finished(const std::string& name, const std::string& op, std::function<tt::tt_metal::ProgramDescriptor(const std::vector<ttnn::Tensor>&, std::string& plan_text)> build);
 
     // Reads the configuration. Throws when it runs past the end, and end() when numbers are left: then the caller and the program do not mean the same fields.
     struct Reader {

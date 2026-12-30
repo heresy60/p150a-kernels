@@ -1,5 +1,8 @@
 #include "p150a/program.hpp"
 
+#include <dlfcn.h>
+
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -25,7 +28,6 @@ namespace p150a {
         std::mutex names_mutex, runs_mutex;
         std::map<std::string, std::string> names;  // configuration text -> registered name
         std::map<std::string, Run> runs;
-        std::string dir;
         uint32_t bytes_per_core = 0;
         Registrar registrar = nullptr;
         const Op& find(const std::string& op) {
@@ -75,9 +77,6 @@ namespace p150a {
     void set_registrar(Registrar r) {
         registrar = r;
     }
-    void set_kernel_dir(const std::string& d) {
-        dir = d;
-    }
     void set_budget(uint32_t bytes) {
         bytes_per_core = bytes;
     }
@@ -87,35 +86,65 @@ namespace p150a {
         }
         return bytes_per_core;
     }
+    // The device kernels lie in kernels/ next to this library, wherever the two were copied to.
     std::string kernel_path(const std::string& file) {
+        static const std::string dir = [] {
+            Dl_info info{};
+            dladdr(reinterpret_cast<void*>(&kernel_path), &info);
+            const auto found = std::filesystem::absolute(info.dli_fname ? info.dli_fname : "").parent_path() / "kernels";
+            if (!std::filesystem::is_directory(found)) {
+                fail("device kernels are missing: " + found.string());
+            }
+            return found.string();
+        }();
         return dir + "/" + file;
     }
 
-    std::string define(const std::string& op, const Spec& spec) {
+    std::string name_of(const std::string& op, const Spec& spec) {
         std::ostringstream key;
         key << "p150a::" << op;
         for (const auto v : spec) {
             key << "," << v;
         }
-        const std::string name = key.str();
-        std::lock_guard lock(names_mutex);
-        if (names.count(name)) {
-            return name;
-        }
-        const BuildFn build = find(op).build;
-        if (!registrar) {
-            fail("no backend to register the program with");
-        }
-        registrar(name, [=](const std::vector<ttnn::Tensor>& tensors) {
+        return key.str();
+    }
+
+    Program finished(const std::string& name, const std::string& op, std::function<tt::tt_metal::ProgramDescriptor(const std::vector<ttnn::Tensor>&, std::string&)> build) {
+        return [=](const std::vector<ttnn::Tensor>& tensors) {
             std::string plan;
-            auto desc = build(spec, tensors, plan);
+            auto desc = build(tensors, plan);
             check_room(op, desc, tensors.at(0), plan);
+            // The program caches of TT-NN and Kohaku-TT do not look at the number of arguments and just swap them in. This makes a different count a different program.
+            for (auto& k : desc.kernels) {
+                size_t most = 0;
+                for (const auto& [core, list] : k.runtime_args) {
+                    most = std::max(most, list.size());
+                }
+                k.defines.emplace_back("P150A_ARGS", std::to_string(k.common_runtime_args.size()) + "_" + std::to_string(most));
+            }
             std::lock_guard inner(runs_mutex);
             auto& run = runs[name];
             ++run.calls;
             run.plan = plan;
             return desc;
-        });
+        };
+    }
+
+    Program program(const std::string& op, const Spec& spec) {
+        const BuildFn build = find(op).build;
+        return finished(name_of(op, spec), op, [=](const std::vector<ttnn::Tensor>& tensors, std::string& plan) { return build(spec, tensors, plan); });
+    }
+
+    std::string define(const std::string& op, const Spec& spec) {
+        const std::string name = name_of(op, spec);
+        std::lock_guard lock(names_mutex);
+        if (names.count(name)) {
+            return name;
+        }
+        if (!registrar) {
+            fail("no backend to register the program with");
+        }
+        registrar(name, program(op, spec));
         names[name] = name;
         return name;
     }
@@ -158,12 +187,6 @@ namespace p150a {
             TensorAccessorArgs(*t.buffer()).append_to(k.compile_time_args);
         }
         k.defines = defines;
-        // The program cache of Kohaku-TT does not look at the number of arguments and just swaps them in. This makes a different count a different program.
-        size_t most = 0;
-        for (const auto& [core, list] : args) {
-            most = std::max(most, list.size());
-        }
-        k.defines.emplace_back("P150A_ARGS", std::to_string(common.size()) + "_" + std::to_string(most));
         k.runtime_args = args;
         k.common_runtime_args = common;
         k.config = DataMovementConfigDescriptor{
@@ -190,7 +213,6 @@ namespace p150a {
         k.core_ranges = cores;
         k.common_runtime_args = common;
         k.defines = defines;
-        k.defines.emplace_back("P150A_ARGS", std::to_string(common.size()));
         k.config = c;
         return k;
     }

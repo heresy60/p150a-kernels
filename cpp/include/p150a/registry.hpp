@@ -5,8 +5,6 @@
 #include <vector>
 
 namespace p150a {
-    // Kernel folder. The torch side sets it from the location of the library.
-    void set_kernel_dir(const std::string& dir);
     // Bytes per core that the circular buffers of one program may take. Set once when the library is loaded, from BUDGET in config.py.
     void set_budget(uint32_t bytes);
     // Registers a program for op ("gemm", "lokr_fwd", ...) and configuration and returns its name. The same configuration is registered once.

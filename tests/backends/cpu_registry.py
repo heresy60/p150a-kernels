@@ -135,7 +135,7 @@ x, d, cos = torch.zeros(1, 64, 256, dtype=bf).as_subclass(On), torch.zeros(1, 64
 takes = lambda: (core.on_card(x), addcast.usable(x, d), rotate.usable(x, cos, (1, 2, 32, 128)))
 assert not any(takes()), "a tensor of another device"
 e = error(lambda: gemm.tile_map_gemm(x, d)); assert type(e) is pk.Unsupported and "card tensors only" in str(e), repr(e)
-Fake.DEVICE_TYPE = "npu"; assert all(takes()); ran = []; Library.launch = lambda self, op, *a: ran.append(op) or [x]
+Fake.DEVICE_TYPE = "npu"; assert all(takes()); ran = []; Library.retile = lambda self, *a: ran.append("retile") or ([x], "")
 retile.stack(x, 8, torch.float32); retile.unstack(x.view(2, 32, 256), 1, (1, 64, 256), bf); assert ran == ["retile", "retile"], ran""",
     "CPU tensors need no backend": """
 os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import torch, p150a_kernels as pk; from p150a_kernels import core, addcast

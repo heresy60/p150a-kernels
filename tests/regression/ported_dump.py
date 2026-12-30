@@ -37,6 +37,8 @@ try:  # the DSL versions: every module makes its operation in _op
     version = "DSL"
 except ImportError:
     core.launch, version = counted(core.launch, "kernel"), "C++"
+    if hasattr(core, "call"):  # the entry of kernels with a named request
+        core.call = counted(core.call, "kernel")
 
 
 def case(name, f):

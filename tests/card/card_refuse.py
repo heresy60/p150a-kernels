@@ -70,4 +70,17 @@ if not torch.equal(pk.tile_map_gemm(*wide, grid=(1, 1)).cpu(), usual): bad.appen
 t = r(96, 96); y = pk.tile_map_gemm(t[32:, :64], r(64, 32)); n += 1  # sliced views (offset, stride) are accepted and copied
 w2 = r(64, 32); n += 1
 if not torch.equal(pk.tile_map_gemm(t[32:, :64], w2).cpu(), (t[32:, :64].contiguous() @ w2).cpu()): bad.append("view"); print("DIFF view")
+# Kinds of refusal through the named requests. Every wrong shape or format is exactly Unsupported and queues nothing; a wrong call is a ValueError that is not Unsupported
+from kohakutt.block_float import block_float_
+from p150a_kernels.ops.retile import retile
+i32 = torch.ones(64, 64, dtype=torch.int32).to(dev)
+for name, f in {"shape": lambda: retile(h, [64, 64], bf), "bfp8, sliced": lambda: retile(block_float_(r(128, 64))[32:96], [1, 64, 64], bf), "one dimension": lambda: retile(h, [8192], bf), "a negative size": lambda: retile(h, [-64, -128], bf), "int32": lambda: retile(i32, [64, 64], bf), "to int32": lambda: retile(h, [64, 128], torch.int32)}.items():
+    n += 1; pk.reset_stats(); kind = None
+    try: f()
+    except Exception as e: kind = type(e)
+    if kind is not pk.Unsupported or pk.stats(): bad.append(f"retile: {name}"); print("DIFF retile:", name, kind, pk.stats())
+n += 1; kind = None
+try: core.call("plan_retile", [64, 64], "bf17", [64, 64], "bf16", "blackhole", 11, 10, core.BUDGET)
+except Exception as e: kind = type(e)
+if kind is not ValueError: bad.append("a wrong call"); print("DIFF a wrong call", kind)
 print(f"checks {n} failed {len(bad)} {bad}"); sys.exit(bool(bad))

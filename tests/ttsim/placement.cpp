@@ -1,6 +1,6 @@
 // Where the tensors of a program are stored, on the simulator ttsim. Links the common library and TT-NN only, no Kohaku-TT and no torch: through Kohaku-TT a tensor outside DRAM cannot be made.
 // The device kernels read and write interleaved DRAM pages. With all tensors there, gemm has to give the right values. With any of them in L1 it has to be refused before it runs.
-// Started by run.sh, which sets the simulator.   placement KERNEL-FOLDER BUDGET
+// Started by run.sh, which sets the simulator.   placement BUDGET
 #include <cstdlib>
 #include <iostream>
 
@@ -14,41 +14,41 @@
 using namespace tt::tt_metal;
 
 namespace {
-    p150a::Program program;  // what the library registers
-
     TensorSpec bf16(uint32_t rows, uint32_t columns, BufferType where) {
         return {ttnn::Shape({rows, columns}), TensorLayout(DataType::BFLOAT16, PageConfig(Layout::TILE), MemoryConfig(TensorMemoryLayout::INTERLEAVED, where))};
     }
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3 || !std::getenv("TT_METAL_SIMULATOR")) {
+    if (argc != 2 || !std::getenv("TT_METAL_SIMULATOR")) {
         std::cerr << "start this with tests/ttsim/run.sh, it must not open a real card" << std::endl;
         return 2;
     }
-    p150a::set_kernel_dir(argv[1]);
-    p150a::set_budget(std::stoul(argv[2]));
-    const uint32_t budget = std::stoul(argv[2]);
-    p150a::set_registrar([](const std::string&, p150a::Program p) { program = std::move(p); });
-    // X [64, 64] @ W [64, 32], all bf16, HiFi2. The numbers are explained at parse() in cpp/ops/gemm/gemm.cpp
-    p150a::define("gemm", {1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, -1, 2048, 1, 1, 1, 0, 2, 0, 0, 0, 0, 0, 2048, 2048, 1, 2, 0});
+    const uint32_t budget = std::stoul(argv[1]);
+    p150a::set_budget(budget);
+    // X [rows, 64] @ W [64, 32], all bf16, HiFi2. The numbers are explained at parse() in cpp/ops/gemm/gemm.cpp. No backend is registered: a program can be made without one
+    const auto product = [](uint32_t rows) { return p150a::program("gemm", {1, 0, 0, rows / 32, 0, 0, 0, 0, 0, 0, 0, 0, -1, 2048, 1, 1, 1, 0, 2, 0, 0, 0, 0, 0, 2048, 2048, 1, 2, 0}); };
     const auto device = distributed::MeshDevice::create_unit_mesh(0);
     const auto grid = device->compute_with_storage_grid_size();
     std::cout << "grid " << grid.x << "x" << grid.y << std::endl;
 
     // Small whole numbers, so that every product and sum is exact in bf16: Y = X[:, :32] + 2 * X[:, 32:]
-    std::vector<bfloat16> x(64 * 64), w(64 * 32), y(64 * 32);
+    const uint32_t most = 160;
+    std::vector<bfloat16> x(most * 64), w(64 * 32), y(most * 32);
     const auto value = [](uint32_t row, uint32_t column) { return float((row * 7 + column * 3) % 41) - 20; };
-    for (uint32_t i = 0; i < 64; ++i) {
+    for (uint32_t i = 0; i < most; ++i) {
         for (uint32_t j = 0; j < 64; ++j) x[i * 64 + j] = bfloat16(value(i, j));
-        for (uint32_t j = 0; j < 32; ++j) w[i * 32 + j] = bfloat16(i == j ? 1.f : i == j + 32 ? 2.f : 0.f), y[i * 32 + j] = bfloat16(value(i, j) + 2 * value(i, j + 32));
+        for (uint32_t j = 0; j < 32; ++j) y[i * 32 + j] = bfloat16(value(i, j) + 2 * value(i, j + 32));
     }
-    const auto tensors = [&](int in_l1) {
+    for (uint32_t i = 0; i < 64; ++i) {
+        for (uint32_t j = 0; j < 32; ++j) w[i * 32 + j] = bfloat16(i == j ? 1.f : i == j + 32 ? 2.f : 0.f);
+    }
+    const auto tensors = [&](int in_l1, uint32_t rows = 64) {
         const auto where = [&](int i) { return i == in_l1 ? BufferType::L1 : BufferType::DRAM; };
-        const std::vector<bfloat16> zeros(64 * 32);
+        const std::vector<bfloat16> zeros(rows * 32);
         return std::vector<ttnn::Tensor>{
-            ttnn::Tensor::from_vector(x, bf16(64, 64, where(0)), device.get()), ttnn::Tensor::from_vector(w, bf16(64, 32, where(1)), device.get()),
-            ttnn::Tensor::from_vector(zeros, bf16(64, 32, where(2)), device.get())
+            ttnn::Tensor::from_vector(std::vector(x.begin(), x.begin() + rows * 64), bf16(rows, 64, where(0)), device.get()), ttnn::Tensor::from_vector(w, bf16(64, 32, where(1)), device.get()),
+            ttnn::Tensor::from_vector(zeros, bf16(rows, 32, where(2)), device.get())
         };
     };
     int checks = 0, failed = 0;
@@ -57,21 +57,23 @@ int main(int argc, char** argv) {
         ++checks, failed += !good;
     };
 
-    {
-        const auto t = tensors(-1);
+    // Two sizes in turns. Whoever takes the program that was made last runs the second size in the third call
+    for (const uint32_t rows : {64u, 160u, 64u}) {
+        const auto t = tensors(-1, rows);
+        const auto program = product(rows);
         distributed::MeshWorkload work;
         work.add_program(distributed::MeshCoordinateRange(device->shape()), Program(program(t)));
         distributed::EnqueueMeshWorkload(device->mesh_command_queue(), work, true);
         const auto got = t[2].to_vector<bfloat16>();
         size_t wrong = 0;
-        for (size_t i = 0; i < y.size(); ++i) wrong += got.at(i) != y[i];
-        check("all tensors in DRAM: gemm runs", got.size() == y.size() && !wrong, std::to_string(wrong) + " of " + std::to_string(y.size()) + " values wrong");
+        for (size_t i = 0; i < got.size(); ++i) wrong += got[i] != y.at(i);
+        check("all tensors in DRAM: gemm runs with " + std::to_string(rows) + " rows", got.size() == rows * 32 && !wrong, std::to_string(wrong) + " of " + std::to_string(got.size()) + " values wrong");
     }
     const char* names[] = {"X", "W", "the output"};
     for (int i = 2; i >= 0; --i) {
         std::string why = "not refused";
         try {
-            program(tensors(i));
+            product(64)(tensors(i));
         } catch (const std::invalid_argument& e) {
             why = e.what();
         }
@@ -83,7 +85,7 @@ int main(int argc, char** argv) {
     const p150a::Spec spec{1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 1, -1, 2048, 1, 55, 1, 0, 128, 0, 0, 0, 0, 0, 2048, 2048, 1, 128, 0};
     const auto make = [&](uint32_t rows, uint32_t columns) { return ttnn::Tensor::from_vector(std::vector<bfloat16>(uint64_t(rows) * columns), bf16(rows, columns, BufferType::DRAM), device.get()); };
     const std::vector<ttnn::Tensor> wide{make(64, 4096), make(4096, 1760), make(64, 1760)};
-    p150a::define("gemm", spec);
+    const auto program = p150a::program("gemm", spec);
     const auto built = [&] {
         p150a::reset_stats();
         program(wide);
@@ -114,6 +116,16 @@ int main(int argc, char** argv) {
         }
         const auto says = [&](const std::string& part) { return why.find(part) != std::string::npos; };
         check("a tensor in L1 that leaves too little: refused, not planned again", says("p150a_kernels: gemm") && says(planned(budget)) && says(std::to_string(free()) + " are free") && p150a::stats() == "[]", why);
+    }
+    {
+        // The program caches of TT-NN and Kohaku-TT swap in the arguments of a cached program without looking at how many there are. So the counts, common ones and the most of any core, are part of every kernel
+        const auto desc = p150a::program("retile", {4, 0, 1})({ttnn::Tensor::from_vector(std::vector<bfloat16>(4096), bf16(64, 64, BufferType::DRAM), device.get()),
+            ttnn::Tensor::from_vector(std::vector<float>(4096), TensorSpec(ttnn::Shape({64, 64}), TensorLayout(DataType::FLOAT32, PageConfig(Layout::TILE), MemoryConfig(TensorMemoryLayout::INTERLEAVED, BufferType::DRAM))), device.get())});
+        std::string seen;
+        for (const auto& k : desc.kernels) {
+            for (const auto& [name, value] : k.defines) seen += name == "P150A_ARGS" ? value + " " : "";
+        }
+        check("every kernel, the compute kernel too, names its argument counts once", seen == "3_1 3_1 2_1 ", seen);
     }
     std::cout << "checks " << checks << " failed " << failed << std::endl;
     return failed != 0;
