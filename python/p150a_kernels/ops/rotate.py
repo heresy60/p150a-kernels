@@ -29,7 +29,7 @@ def _swap(x):
 
 def usable(x, cos, shape):
     """Can the kernel take this: x on the card in bf16, fp32 tables, rows in whole tiles and heads of width 128."""
-    return (x.device.type == "tt" and x.dtype == torch.bfloat16 and cos.dtype == torch.float32 and x.numel() > 0 and min(x.dim(), len(shape)) >= 2
+    return (core.on_card(x) and x.dtype == torch.bfloat16 and cos.dtype == torch.float32 and x.numel() > 0 and min(x.dim(), len(shape)) >= 2
             and min(shape) > 0 and not any(v % 32 for v in (*x.shape[-2:], *shape[-2:])) and x.shape[-1] % D == 0 and shape[-1] % D == 0 and not core.storage_format(x).startswith("bfp"))
 
 

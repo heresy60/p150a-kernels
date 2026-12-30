@@ -1,5 +1,5 @@
 """Do existing operations and kernels give the stock result when called differently, and how much faster are they: card_reuse.py [tokens]
-Bits: forward of the norm, permutation, LoRA dX addition, down projection on all cores, forward without writing Z, backward of the slice.
+Bits: forward of the norm, permutation, LoRA dX addition, down projection on all cores, forward without writing Z, backward of the slice, the frozen linear layer and its recomputation.
 dX of the norm and the LoKr dX addition differ slightly in the last digits, so their error against fp64 must not exceed that of the stock version."""
 import os
 import sys
@@ -13,6 +13,7 @@ import torch
 from kohakutt.block_float import block_float_
 
 from p150a_kernels.autograd.cut import DropHead
+from p150a_kernels.autograd.kept import BaseLinear, KeptLinear
 from p150a_kernels.autograd.lokr import LoKrTile
 from p150a_kernels.ops import gemm_add, lora_down, lora_down_bwd, lora_dx, permute, rms_norm
 from p150a_kernels.runtime import auto
@@ -121,6 +122,13 @@ for t in sizes:
             if "Z that was not saved" not in str(e):
                 raise
         del x, w1, w2, b
+    # frozen linear layer: forward and dX, and the same for the recomputation, which returns the kept output
+    for name, out, k, turned in (("q", 6144, 6144, False), ("k, stored transposed", 1536, 6144, True)):
+        x, w, g = rnd(1, t, k), frozen(out, k, turned), rnd(1, t, out, k=1e-3)
+        kept, stock = F.linear(x, w), lambda: grad(lambda v: F.linear(v, w), x, g)
+        same(f"{t} frozen linear {name}", stock, lambda: grad(lambda v: BaseLinear.apply(v, w), x, g), 3)
+        same(f"{t} frozen linear {name}, recomputed", stock, lambda: grad(lambda v: KeptLinear.apply(v, w, kept), x, g), 3)
+        del x, w, g, kept
     # backward of the slice that drops the text tokens
     x, g = rnd(1, t, 6144), rnd(1, t - 64, 6144)
     same(f"{t} slice forward + backward", lambda: grad(lambda v: v[:, 64:], x, g), lambda: grad(lambda v: DropHead.apply(v, 64), x, g), 3)

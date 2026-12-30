@@ -44,7 +44,7 @@ We could not tell which of the two caused the stops: each change on its own also
 - The kernels do not depend on one backend. Code that depends on Kohaku-TT is only in `cpp/bindings/kohakutt/` and `python/p150a_kernels/backends/kohakutt/`.
 - `tools/build.sh` makes two libraries. `libp150a_kernels.so` holds the shared C++ code (`cpp/core/`, `cpp/ops/`) and links to TT-Metal and TT-NN, but not to `_ktt_native.so` or torch. `_p150a.so` is the Kohaku-TT binding and loads the first one. Another backend needs its own binding, which passes a function that registers programs (`set_registrar`).
 - `tests/run.sh cpu` fails if the code in `cpp/core/`, `cpp/ops/`, `cpp/include/` or `cpp/primitives/` names kohaku, ktt or torch. Comments may name them.
-- Shared Python code only uses a fixed set of functions of the module that `registry.backend()` returns.
+- Shared Python code only uses a fixed set of names of the module that `registry.backend()` returns. They are listed at the top of `backends/kohakutt/__init__.py`. Whether a tensor is on the card is asked with `launch.on_card`, because the device type is called `tt` only in Kohaku-TT.
 - The backend is chosen once, on first use (`P150A_KERNELS_BACKEND`, default `kohakutt`). An unknown name is an error. There is no silent fallback to another backend or to the CPU.
 - The shared C++ code still uses TT-Metal and TT-NN types, so the same binary does not simply run on another backend.
 - To read bfp8 weights without unpacking them, one kohakutt function is redirected inside the current process. This is only enabled for the verified build.

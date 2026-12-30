@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from typing import NamedTuple
 
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from .. import config
 from ..backends import registry
@@ -65,7 +66,7 @@ def stock_piece(w1, w2, turned, x):
     """Tokens the stock version can take at once for this size (0 = no limit). For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows)."""
     (s, r), t = w2.shape[::-1], x.numel() // x.shape[-1]
     try:
-        if x.device.type != "tt" or t % 32 or not _by_hand(w1, s, r, x) and _fidelity(x) in config.TESTED["lokr"]:
+        if not core.on_card(x) or t % 32 or not _by_hand(w1, s, r, x) and _fidelity(x) in config.TESTED["lokr"]:
             return _find(w1, (s, r), turned, w2.dtype, x).piece
         _acceptable(w1, s, r, t, w2.dtype, x)
         # The kernels were checked by hand for these sizes (or are not used in this fidelity), the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
@@ -76,7 +77,7 @@ def stock_piece(w1, w2, turned, x):
 
 
 def _fidelity(x):
-    return core.fidelity() if x.device.type == "tt" else "HiFi2"
+    return core.fidelity() if core.on_card(x) else "HiFi2"
 
 
 def _by_hand(w1, s, r, x):
@@ -101,6 +102,7 @@ def _stored(key, find, what):
             if os.environ.get("P150A_LOKR_SIZES") == "known":
                 raise Unsupported(f"LoKr size without a stored result: {key}")
             print(f"p150a_kernels: checking {what} (messages about L1 size are expected here)", file=sys.stderr, flush=True)
+            registry.backend().synchronize()  # an error of earlier work comes out here, and not as one of the sizes tried below
             began = time.perf_counter()
             PLANS[key] = find()
             print(f"p150a_kernels: {time.perf_counter() - began:.1f} s, {PLANS[key]}", file=sys.stderr, flush=True)
@@ -111,9 +113,9 @@ def _stored(key, find, what):
 def _find(w1, shape, turned, dtype, x):
     (p, q), (s, r), t = w1.shape, shape, x.numel() // x.shape[-1]
     if _by_hand(w1, s, r, x):
-        idle = x.device.type == "tt" and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
+        idle = core.on_card(x) and core.grid_key() == (11, 10) and s == 768 and r <= 768 and not turned  # measured on this grid only
         return Plan(True, kb_for(s, t), kb_for(r, t), s >= r, supply=1 if idle else -1)
-    if x.device.type != "tt":
+    if not core.on_card(x):
         return Plan(True, fused=True)
     _acceptable(w1, s, r, t, dtype, x)
     core.fidelity(kernel="lokr")
@@ -130,8 +132,9 @@ def _near(key):
 
 
 def _version(build):
+    """What a stored result depends on. The timings and the bits of the stock operations come from the backend, its TT-Metal and the chip; build: also from the kernels of this build."""
     b = registry.backend()
-    return {"kohakutt": b.version(), **({"kernels": b.build_id()} if build else {})}
+    return {"backend": registry.name(), "version": b.version(), "tt-metal": b.metal_version(), "chip": config.HARDWARE, **({"kernels": b.build_id()} if build else {})}
 
 
 def _load(path, build):
@@ -140,7 +143,7 @@ def _load(path, build):
             data = json.load(f)
     except FileNotFoundError:
         return {}
-    if data.get("made with") != _version(build):  # other kernels or another TT-NN may give other bits: check again
+    if data.get("made with") != _version(build):  # anything else there may give other bits: check again
         return {}
     return {k: Plan(**v) for k, v in data["sizes"].items()}
 
@@ -277,7 +280,7 @@ class Measure:
                 break
             self.parts = n
             try:
-                with own_graph():
+                with own_graph(), Waiting():
                     x, w1, w2, w2t = self._leaves(self.uneven[0].float() if exact else None)
                     y = self.stock_forward(x, w1, w2t, piece)
                     return [v.detach().cpu() for v in (y, *self._grads(y, x, w1, w2, self.uneven[1].float() if exact else None))], 0 if n == 1 else piece
@@ -362,6 +365,16 @@ class Measure:
         one, two = value._replace(add=True), value._replace(add=False)
         got = self._try(lambda: self.run(one, base=True))
         return got is not None and torch.equal(got[0], self.run(two, base=True)[0]) and self.fastest([one, two], "add", keep and value._replace(add=keep.add)).add
+
+
+class Waiting(TorchDispatchMode):
+    """Waits for the card after every operation, forward and backward. The stock operations are meant to fail here when a size does not fit in L1, and the error only shows up later in the queue.
+    If more operations are queued by then, they run without their input once the error has been raised, and the process can crash: a bug in the queue of Kohaku-TT 0.1.0, fixed in its 0.1.1 development builds."""
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        registry.backend().synchronize()
+        return out
 
 
 @contextmanager

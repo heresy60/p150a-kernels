@@ -28,7 +28,7 @@ class Library:
     def explain(self, op, spec, gx, gy, budget): Library.seen.append((op, tuple(spec), gx, gy)); return "plan"
     def launch(self, *a): return ["out"]
 class Fake:
-    size = (11, 10); level = "HiFi2"
+    size = (11, 10); level = "HiFi2"; DEVICE_TYPE = "tt"
     library = staticmethod(lambda: Library()); grid = classmethod(lambda c: c.size); synchronize = staticmethod(lambda: None); fidelity = classmethod(lambda c: c.level)
 registry._active = ("kohakutt", Fake)
 """
@@ -126,6 +126,24 @@ for level in ("LoFi", "HiFi2", "HiFi3", "HiFi4"):
             if level in good: assert run() == level
             else: e = error(run); assert type(e) is pk.Unsupported and level in str(e), repr(e)
 e = error(lambda: launch.fidelity("hifi4")); assert type(e) is ValueError, repr(e)""",
+    "the kernels take the tensors of the device type that the backend names": FAKE + """
+from p150a_kernels import core, addcast, rotate, retile
+from p150a_kernels.ops import gemm
+class On(torch.Tensor): device = property(lambda self: type("D", (), {"type": KIND[0]})())
+KIND, bf = ["npu"], torch.bfloat16; Fake.storage_format = staticmethod(lambda t: "bf16"); Fake.synchronize = Fake.numerics = None
+x, d, cos = torch.zeros(1, 64, 256, dtype=bf).as_subclass(On), torch.zeros(1, 64, 256).as_subclass(On), torch.zeros(64, 128).as_subclass(On)
+takes = lambda: (core.on_card(x), addcast.usable(x, d), rotate.usable(x, cos, (1, 2, 32, 128)))
+assert not any(takes()), "a tensor of another device"
+e = error(lambda: gemm.tile_map_gemm(x, d)); assert type(e) is pk.Unsupported and "card tensors only" in str(e), repr(e)
+Fake.DEVICE_TYPE = "npu"; assert all(takes()); ran = []; Library.launch = lambda self, op, *a: ran.append(op) or [x]
+retile.stack(x, 8, torch.float32); retile.unstack(x.view(2, 32, 256), 1, (1, 64, 256), bf); assert ran == ["retile", "retile"], ran""",
+    "CPU tensors need no backend": """
+os.environ["P150A_KERNELS_BACKEND"] = "tt_crank"; import torch, p150a_kernels as pk; from p150a_kernels import core, addcast
+x = torch.zeros(1, 64, 256); assert not core.on_card(x) and not addcast.usable(x.bfloat16(), x) and core.storage_format(x) == "torch.float32"
+assert "kohakutt" not in sys.modules""",
+    "the stored LoKr sizes belong to the installed backend": """
+from p150a_kernels.autograd import lokr_sizes as L
+assert len(L._load(L.SHIPPED, False)) >= 98 and set(L._version(True)) == {"backend", "version", "tt-metal", "chip", "kernels"}, L._version(True)""",
     "a library error is not hidden as Unsupported": FAKE + """
 from p150a_kernels import core
 def broken(): raise RuntimeError("test: broken library")

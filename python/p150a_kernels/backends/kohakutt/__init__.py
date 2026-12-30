@@ -1,6 +1,6 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: library, device, grid, fidelity, numerics, synchronize, storage_format, version and build_id."""
+What the shared code uses from a backend: DEVICE_TYPE, library, device, grid, fidelity, numerics, synchronize, storage_format, version, metal_version and build_id."""
 import hashlib
 import json
 import os
@@ -13,6 +13,7 @@ from ...config import BUDGET
 HERE = os.path.dirname(os.path.abspath(__file__))
 # All four are made by tools/build.sh. LIBRARY is the binding and loads COMMON, the library without Kohaku-TT, from the same folder.
 LIBRARY, COMMON, BUILD, KERNELS = (os.path.join(HERE, f) for f in ("_p150a.so", "libp150a_kernels.so", "_build.json", "kernels"))
+DEVICE_TYPE = "tt"  # torch.device.type of a tensor on the card
 _loaded = False
 
 
@@ -88,3 +89,11 @@ def version():
     import kohakutt
 
     return getattr(kohakutt, "__version__", "not checked")
+
+
+def metal_version():
+    """The TT-Metal version that the wheel carries. A Kohaku-TT built from a clone has no such file."""
+    import kohakutt_native
+
+    path = kohakutt_native.BUNDLE / "tt-metal-version"
+    return path.read_text().strip() if path.exists() else "not checked"

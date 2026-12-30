@@ -9,11 +9,12 @@ TMP = tempfile.mkdtemp()
 os.environ["P150A_LOKR_FILE"] = TMP + "/sizes.json"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../python"))
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from p150a_kernels.autograd import lokr_sizes as L
 from p150a_kernels.config import Unsupported
 
-n, bad = 0, []
+n, bad, Whole = 0, [], L.Measure
 
 
 def check(name, good, note=""):
@@ -154,7 +155,9 @@ class Card(torch.Tensor):  # looks like a card tensor
 
 
 L.core.grid_key = lambda: (11, 10)
-L.registry.backend = lambda: type("B", (), {"version": staticmethod(lambda: "1"), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
+L.registry.backend = lambda: type("B", (), {"DEVICE_TYPE": "tt", "synchronize": staticmethod(lambda: None), "version": staticmethod(lambda: VERSION[0]), "metal_version": staticmethod(lambda: METAL[0]), "build_id": staticmethod(lambda: BUILD[0]), "fidelity": staticmethod(lambda: LEVEL[0])})
+L.registry.name = lambda: NAME[0]
+NAME, VERSION, METAL = ["one"], ["1"], ["v1"]
 BUILD, LEVEL, made = ["a"], ["HiFi2"], []
 
 
@@ -206,6 +209,27 @@ BUILD[0] = "d"
 L.PLANS.clear()
 check("a result of another build is checked again", L.plan(w1, w(256, 128), card(64)) == first and made.pop()[2:6] == (256, 128, False, 64) and len(made) == 3, made)
 check("and replaces the file of that build", keys() == {"11x10|8x8|128x256|rs|64"} and L._version(True)["kernels"] == "d", keys())
+stored = keys()
+for what, box in (("backend", NAME), ("backend version", VERSION), ("TT-Metal", METAL), ("kernel build", BUILD)):  # one field at a time, the file stays the same
+    before, box[0] = box[0], "other"
+    other, box[0] = keys(), before
+    check(f"a result of another {what} is not used, the own one is", stored and other == set() and keys() == stored, (other, keys()))
+chip, L.config.HARDWARE = L.config.HARDWARE, "other"
+other, L.config.HARDWARE = keys(), chip
+check("a result of another chip is not used, the own one is", other == set() and keys() == stored, (other, keys()))
+real, L.registry.backend = L.registry.backend, lambda: type("B", (real(),), {"synchronize": staticmethod(late)})
+
+
+def late():
+    raise RuntimeError("an operation before the check was beyond max L1 size")
+
+
+try:
+    L.plan(w1, w(256, 128), card(160))
+    check("an error of an earlier operation is not taken for one of the check", False)
+except RuntimeError as e:
+    check("an error of an earlier operation is not taken for one of the check", "before the check" in str(e) and len(made) == 3 and keys() == stored, (e, made))
+L.registry.backend = real
 for name, args in (("width not a multiple of 32", (w1, w(240, 128), card(64, 1920))), ("w1 too large", (torch.zeros(32, 32), w(64, 128), card(64))), ("tokens", (w1, w(256, 128), card(48)))):
     try:
         L.plan(*args)
@@ -226,6 +250,61 @@ del os.environ["P150A_LOKR_SIZES"]
 check("not on the card: nothing is tried", L.stock_piece(w1, torch.zeros(768, 768), False, torch.zeros(1, 3936, 6144, dtype=torch.bfloat16)) == 0 and len(made) == count + 2)
 check("part of a tile of tokens: nothing is tried", hand(3930) == 0 and len(made) == count + 2)
 L.Measure = before
+
+
+class Seen(TorchDispatchMode):
+    """Writes down every operation that reaches the device, with the output shape."""
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        log.append((func.overloadpacket.__name__, tuple(out.shape) if isinstance(out, torch.Tensor) else ()))
+        return out
+
+
+def wait():
+    """A queue that reports the error of an operation only here, as the card does. The products in FAIL (counted from 1) fail with WHY."""
+    count = sum(v[0] == "bmm" for v in log)
+    failed = log[-1][0] == "bmm" and count in FAIL
+    log.append(("wait", ()))
+    if failed:
+        log.append(("error", ()))
+        raise RuntimeError(WHY[0])
+
+
+log, FAIL, WHY = [], set(), ["beyond max L1 size"]
+L.registry.backend = lambda: types.SimpleNamespace(synchronize=wait)
+for turned in (False, True):
+    m = Whole(2, 2, 64, 32, turned, 64, "cpu")
+    log.clear()
+    FAIL.clear()
+    with Seen():
+        out, piece = m.stock()
+    ops = [v[0] for v in log]
+    check("stock version: each operation is waited for, in the backward too", piece == 0 and ops[1::2] == ["wait"] * (len(ops) // 2) and "wait" not in ops[::2] and ops.count("bmm") == 3, ops)  # one forward, two backward
+    for at in (1, 2, 3):
+        log.clear()
+        FAIL.add(at)
+        m.parts = 1
+        with Seen():
+            out2, piece = m.stock()
+            log.append(("after", ()))
+            torch.zeros(1) + 1
+        FAIL.clear()
+        ops = [v[0] for v in log]
+        i = ops.index("error")
+        check(f"an error at product {at} is met right after it, then the tokens are split", piece == 32 and ops[i - 2 : i] == ["bmm", "wait"] and ops[:i].count("bmm") == at and ops.count("error") == 1, ops[: i + 3])
+        check("and the result is the same calculation", all(torch.allclose(a.float(), b.float(), rtol=1e-2, atol=1e-2) for a, b in zip(out, out2)))
+        check("and nothing waits any more afterwards", "wait" not in ops[ops.index("after") :] and torch.is_grad_enabled(), ops[ops.index("after") :])
+    log.clear()
+    FAIL.add(2)
+    WHY[0], m.parts = "something else", 1
+    try:
+        with Seen():
+            m.stock()
+        check("another error in the backward is passed on", False)
+    except RuntimeError as e:
+        check("another error in the backward is passed on", "something else" in str(e), e)
+    WHY[0] = "beyond max L1 size"
 with L.forced(near):
     check("a forced plan wins", L.plan(w1, w(256, 128), card(64)) is near)
 print("checks", n, "failed", len(bad), bad[:4])

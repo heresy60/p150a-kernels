@@ -15,6 +15,11 @@ def grid_key():
     return registry.backend().grid()
 
 
+def on_card(t):
+    """Is this a tensor of the chosen backend. For a CPU tensor no backend is loaded."""
+    return t.device.type != "cpu" and t.device.type == registry.backend().DEVICE_TYPE
+
+
 def fidelity(given=None, kernel=None):
     """Name of the fidelity to run in: `given`, or without it the one a stock operation would be queued in now (KTT_FIDELITY, kohakutt.numerics).
     Ask when the program is queued, as the stock operations do. A backward, and the recomputation of a checkpoint inside it, then take the setting that holds where backward() was called;
@@ -72,7 +77,7 @@ def tile_bytes(t):
 
 
 def storage_format(t):
-    return registry.backend().storage_format(t) if t.device.type == "tt" else str(t.dtype)
+    return registry.backend().storage_format(t) if on_card(t) else str(t.dtype)
 
 
 def plain(t):

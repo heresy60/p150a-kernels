@@ -10,7 +10,7 @@ from ..runtime import launch as core
 
 def usable(y, d):
     """Can the kernel take this shape: on the card, bf16 + fp32, same shape, last two axes multiples of 32 (no padding inside tiles)."""
-    return (y.device.type == "tt" and y.dtype == torch.bfloat16 and d.dtype == torch.float32 and y.shape == d.shape and y.numel() > 0
+    return (core.on_card(y) and y.dtype == torch.bfloat16 and d.dtype == torch.float32 and y.shape == d.shape and y.numel() > 0
             and y.dim() >= 2 and y.shape[-1] % 32 == 0 and y.shape[-2] % 32 == 0 and not core.storage_format(y).startswith("bfp"))
 
 

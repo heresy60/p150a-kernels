@@ -49,6 +49,7 @@ class Library:
 
 
 class Backend:
+    DEVICE_TYPE = Device.type
     library, grid, fidelity, storage_format = (staticmethod(f) for f in (lambda: Library(), lambda: (2, 2), lambda: "HiFi2", lambda t: str(t.dtype)))
 
 

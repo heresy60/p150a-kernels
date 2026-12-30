@@ -24,13 +24,13 @@ def stack(x, m, dtype):
     """(.., T, m*n) -> (T/32, m*32, n) in dtype. T and n are multiples of 32; leading axes are merged."""
     t, w = x.numel() // x.shape[-1], x.shape[-1]
     s, n = t // 32, w // m
-    if x.device.type == "tt":
+    if core.on_card(x):
         return retile(x, [s, m * 32, n], dtype)
     return torch.cat(x.reshape(s, 32, w).to(dtype).chunk(m, -1), -2)
 
 
 def unstack(h, m, shape, dtype):
     """(S, m*32, n) -> shape (.., T, m*n) in dtype. The inverse of stack."""
-    if h.device.type == "tt":
+    if core.on_card(h):
         return retile(h, list(shape), dtype)
     return torch.cat(h.chunk(m, -2), -1).to(dtype).reshape(shape)

@@ -33,7 +33,7 @@ class LoKrTile(torch.autograd.Function):
             y = mm_mix(x, w2t, w1, q=q, out_shape=shape, out_dtype=x.dtype, kb=kb, save_z=keep and not drop_z, addend=base)
             y, z = (y, _blank((t // 32, q * 32, r), x.device)) if keep and drop_z else y if keep else (y, None)
         ctx.save_for_backward(x, w1, w2t, z if keep else None, up_p, up_q, mask)
-        ctx.first, ctx.mcast, ctx.fidelity = first, mcast, core.fidelity() if x.device.type == "tt" else None
+        ctx.first, ctx.mcast, ctx.fidelity = first, mcast, core.fidelity() if core.on_card(x) else None
         return y if late is None else late + y
 
     @staticmethod

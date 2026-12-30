@@ -48,7 +48,7 @@ for tokens in [int(v) for v in sys.argv[1].split(",")]:
         e0, e1 = m.errors(want), m.errors(got)
         bits = [torch.equal(a, b) for a, b in zip(got, want)]
         exact = m.stock(exact=True)[0]
-        uneven = [m._try(lambda i=i, kb=kb: m.exact(i, kb)) for i, kb in enumerate((way.kb, None if way.fused else way.kb_back))]  # before rounding to bf16. Taking more L1 than training, they may not fit
+        uneven = [m._try(lambda i=i, kb=kb: m.exact(i, kb, way.supply)) for i, kb in enumerate((way.kb, None if way.fused else way.kb_back))]  # before rounding to bf16. Taking more L1 than training, they may not fit
         fine = [v is not None and torch.equal(v, e) for v, e in zip(uneven, exact)]
         limits = [v * 1.03 for v in e0]
         ok = all(b or way.note for b in bits[:2] + fine) and all(b <= a for a, b in zip(m.loose(limits) if piece else limits, e1)) and piece == way.piece

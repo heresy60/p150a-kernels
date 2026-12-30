@@ -51,7 +51,7 @@ def _kbs(k):
 
 
 def _down(x, a, wide):
-    if x.device.type != "tt" or x.dtype != torch.bfloat16 or a.dtype != torch.float32:
+    if not core.on_card(x) or x.dtype != torch.bfloat16 or a.dtype != torch.float32:
         raise Unsupported("only bf16 x and fp32 A on the card")
     gx, gy = core.grid_key()[:2] if wide else (0, 0)
     spread = wide and core.rows(x.shape) >= gx * gy

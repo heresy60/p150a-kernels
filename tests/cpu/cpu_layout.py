@@ -1,8 +1,11 @@
 """Tests that protect the structure without a card: short names and real paths are the same module, code that touches kohakutt stays in one folder, the common C++ code names no backend,
 references use no kernel code, built device kernels equal their sources, tuning files match their grid."""
 import ast
+import builtins
+import dis
 import glob
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -45,8 +48,23 @@ for first, p in runs.items():
 files = [f for f in glob.glob(PKG + "/**/*.py", recursive=True)]
 leak = [f[len(PKG) + 1:] for f in files if "/backends/kohakutt/" not in f and any(l == 0 and m.split(".")[0] == "kohakutt" for l, m in imports(f))]
 check("only backends/kohakutt has Python that calls kohakutt", not leak, leak)
+leak = [f"{f[len(PKG) + 1:]}:{n.lineno}" for f in files if "/backends/" not in f for n in ast.walk(ast.parse(open(f, encoding="utf-8").read())) if isinstance(n, ast.Constant) and n.value == "tt"]
+check("no common Python names the device type of one backend (launch.on_card asks the backend)", not leak, leak)
 leak = [f[len(PKG) + 1:] for f in files if any(m == "kohakutt.dsl" or m.startswith("kohakutt.dsl.") for _, m in imports(f)) or "kohakutt.dsl" in open(f, encoding="utf-8").read()]
 check("no kernel in the package is written in the kernel DSL of Kohaku-TT", not leak, leak)
+
+
+def missing(code, names):
+    """Global names that this code or a function inside it reads although the module does not have them. Such a line only fails when it runs, for example in a backward on the card."""
+    inner = [c for c in code.co_consts if hasattr(c, "co_code")]
+    return {i.argval for i in dis.get_instructions(code) if i.opname == "LOAD_GLOBAL"} - names | {n for c in inner for n in missing(c, names)}
+
+
+sample = compile("import os\ndef f(): return lambda: os.sep + sep + str(1)", "sample", "exec")
+check("the search finds a name that is not defined", missing(sample, {"os", *dir(builtins)}) == {"sep"}, missing(sample, {"os", *dir(builtins)}))
+modules = {f: importlib.import_module("p150a_kernels." + os.path.relpath(f, PKG)[:-3].replace("/__init__", "").replace("/", ".")) for f in files if not f.endswith("__main__.py") and f != PKG + "/__init__.py"}
+leak = {f[len(PKG) + 1:]: found for f, m in modules.items() if (found := missing(compile(open(f, encoding="utf-8").read(), f, "exec"), {*vars(m), *dir(builtins)}))}
+check("every name that the package uses is defined", len(modules) > 30 and not leak, leak or len(modules))
 COMMON = ("core", "ops", "include", "primitives")  # the folders of cpp/ that know no backend. What depends on one goes to cpp/bindings
 
 

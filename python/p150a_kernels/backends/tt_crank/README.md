@@ -11,6 +11,6 @@ Before starting, these points have to be decided or shown:
 3. **Report four paths separately:** eager forward, eager backward, compiled forward, compiled backward. A registered operation does not mean that the compiled path uses it. Check for graph breaks, CPU fallbacks and decompositions, and which device program really ran.
 4. **The goal is the same calls and the same test data.** If TT-Crank gives the same values with its own operations, that counts as an implementation to compare with. Whether the present kernels can be reused is decided after a check on the card.
 
-What a backend module must provide is listed at the top of `backends/kohakutt/__init__.py`: `library`, `device`, `grid`, `synchronize`, `storage_format`, `version` and `build_id`. When it exists, add its name to `KNOWN` in `backends/registry.py`.
+What a backend module must provide is listed at the top of `backends/kohakutt/__init__.py`: `DEVICE_TYPE` (the `torch.device` type of its tensors), `library`, `device`, `grid`, `fidelity`, `numerics`, `synchronize`, `storage_format`, `version`, `metal_version` and `build_id`. When it exists, add its name to `KNOWN` in `backends/registry.py`.
 
 References: [TT-Crank README](https://github.com/tenstorrent/tt-mlir/blob/main/tt-crank/README.md), [tt-mlir PR 9349](https://github.com/tenstorrent/tt-mlir/pull/9349) (connects the eager and the compiled path separately).

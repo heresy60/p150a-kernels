@@ -44,7 +44,7 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 - 커널은 특정 백엔드에 묶이지 않는다. Kohaku-TT에 의존하는 코드는 `cpp/bindings/kohakutt/`와 `python/p150a_kernels/backends/kohakutt/`에만 둔다.
 - `tools/build.sh`는 라이브러리 두 개를 만든다. `libp150a_kernels.so`는 공용 C++(`cpp/core/`, `cpp/ops/`)이고 TT-Metal과 TT-NN에만 링크한다. `_ktt_native.so`와 torch에는 링크하지 않는다. `_p150a.so`는 Kohaku-TT 연결부이고 앞의 것을 불러 쓴다. 다른 백엔드를 붙이려면 프로그램을 등록하는 함수를 넘겨주는(`set_registrar`) 연결부를 따로 만든다.
 - `cpp/core/`, `cpp/ops/`, `cpp/include/`, `cpp/primitives/`의 코드에 kohaku, ktt, torch가 나오면 `tests/run.sh cpu`가 실패한다. 주석에는 써도 된다.
-- 공용 파이썬 코드는 `registry.backend()`가 준 모듈의 정해진 함수만 쓴다.
+- 공용 파이썬 코드는 `registry.backend()`가 준 모듈의 정해진 이름만 쓴다. 목록은 `backends/kohakutt/__init__.py` 맨 위에 있다. 텐서가 카드에 있는지는 `launch.on_card`로 묻는다. 장치 이름이 `tt`인 것은 Kohaku-TT뿐이기 때문이다.
 - 백엔드는 처음 쓸 때 한 번 정한다(`P150A_KERNELS_BACKEND`, 기본 `kohakutt`). 모르는 이름은 오류고, 다른 백엔드나 CPU로 조용히 넘어가지 않는다.
 - 공용 C++도 TT-Metal과 TT-NN의 형식은 쓴다. 다른 백엔드에서 같은 바이너리가 그대로 돈다는 뜻은 아니다.
 - bfp8 가중치를 풀지 않고 넘기려고, 이 프로세스 안에서만 kohakutt 함수 하나의 자리를 바꾼다. 검증한 빌드가 아니면 켜지지 않는다.

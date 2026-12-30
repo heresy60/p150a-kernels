@@ -29,7 +29,7 @@ def _mode(mode):
 
 
 def _same_device(ts):
-    if any(t.device.type != "tt" for t in ts):
+    if not all(core.on_card(t) for t in ts):
         raise ValueError("all tensors must be on the card")
 
 
@@ -55,7 +55,7 @@ def _check(xs, k_aligned=True):
             raise ValueError("X formats differ")
         if x.numel() == 0:
             raise ValueError("length 0")
-        if x.device.type != "tt":
+        if not core.on_card(x):
             raise Unsupported("card tensors only")
         if k_aligned and x.shape[-1] % 32:
             raise Unsupported(f"K {x.shape[-1]} is not a multiple of 32 (values in the tile padding could leak in)")

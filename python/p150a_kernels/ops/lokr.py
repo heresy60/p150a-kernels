@@ -150,7 +150,7 @@ def permute(x, order, base=None):
     """x.index_select(-1, order) as a product with a permutation matrix (plus base if given). It multiplies only by 0 and 1 in HiFi4, so the values do not change.
     Two exceptions: an inf turns places multiplied by 0 into nan, and values below 1e-36 can lose low bits. Raises Unsupported if it cannot be used."""
     n = x.shape[-1]
-    if x.device.type != "tt" or x.dtype != torch.bfloat16 or n % 32 or len(order) != n:
+    if not core.on_card(x) or x.dtype != torch.bfloat16 or n % 32 or len(order) != n:
         raise Unsupported("only bf16 on the card with a full permutation of a width that is a multiple of 32")
     p = _matrix(order)
     go = lambda x, base: gemm.tile_map_gemm(x, p, fidelity="HiFi4") if base is None else mm_mix(x, p, None, q=1, out_shape=tuple(x.shape), fidelity="HiFi4", addend=base)

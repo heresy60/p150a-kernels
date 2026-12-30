@@ -1,4 +1,4 @@
-{"made with": {"kohakutt": "0.1.0"}, "sizes": {
+{"made with": {"backend": "kohakutt", "version": "0.1.0", "tt-metal": "v0.81.1", "chip": "blackhole"}, "sizes": {
 "11x10|4x4|384x1536|rs|1088": {"ours": true, "kb": 8, "kb_back": 12, "fused": true, "add": true, "piece": 0, "note": "", "supply": -1},
 "11x10|4x4|384x1536|rs|4160": {"ours": true, "kb": 8, "kb_back": 12, "fused": true, "add": true, "piece": 0, "note": "", "supply": 1},
 "11x10|4x4|768x768|rs|1088": {"ours": true, "kb": 24, "kb_back": 24, "fused": true, "add": true, "piece": 0, "note": "", "supply": 1},
