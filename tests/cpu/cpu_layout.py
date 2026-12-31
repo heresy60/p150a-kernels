@@ -67,6 +67,8 @@ listed = set(re.findall(r"\w+", module.__doc__.split("uses from a backend:")[1].
 check("the list of names that a backend has to provide is complete", used == listed and all(hasattr(module, n) for n in used), used ^ listed)
 leak = [f"{f[len(PKG) + 1:]}:{i}" for f in files if "/backends/" not in f for i, line in enumerate(open(f, encoding="utf-8"), 1) if re.search(r"ops\.aten\.linear_backward|ROW_ADD_TILES|\bHAND\b|\bkb_for\b", line)]
 check("values that only fit one backend are not in the common Python", not leak, leak)
+leak = [f"{f[len(PKG) + 1:]}:{i}" for f in files if "/backends/" not in f for i, line in enumerate(open(f, encoding="utf-8"), 1) if re.search(r"kohaku|ktt|\"L1\"", line, re.I)]
+check("no common Python names Kohaku-TT, its settings or the text of its errors", not leak, leak)
 leak = [f[len(PKG) + 1:] for f in files if any(m == "kohakutt.dsl" or m.startswith("kohakutt.dsl.") for _, m in imports(f)) or "kohakutt.dsl" in open(f, encoding="utf-8").read()]
 check("no kernel in the package is written in the kernel DSL of Kohaku-TT", not leak, leak)
 

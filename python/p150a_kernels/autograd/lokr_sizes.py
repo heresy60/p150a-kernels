@@ -20,7 +20,6 @@ from contextlib import contextmanager
 from typing import NamedTuple
 
 import torch
-from torch.utils._python_dispatch import TorchDispatchMode
 
 from ..backends import registry
 from ..config import BYTES, Unsupported
@@ -299,12 +298,12 @@ class Measure:
                 break
             self.parts = n
             try:
-                with own_graph(), Waiting():
+                with own_graph(), registry.backend().may_fail():
                     x, w1, w2, w2t = self._leaves(self.uneven[0].float() if exact else None)
                     y = self.stock_forward(x, w1, w2t, piece)
                     return [v.detach().cpu() for v in (y, *self._grads(y, x, w1, w2, self.uneven[1].float() if exact else None))], 0 if n == 1 else piece
             except RuntimeError as e:
-                if "L1" not in str(e):
+                if not registry.backend().no_room(e):
                     raise
         return None, TOO_LARGE
 
@@ -373,7 +372,7 @@ class Measure:
         except Unsupported:
             return None
         except RuntimeError as e:
-            if "L1" not in str(e):
+            if not registry.backend().no_room(e):
                 raise
             return None
 
@@ -384,16 +383,6 @@ class Measure:
         one, two = value._replace(add=True), value._replace(add=False)
         got = self._try(lambda: self.run(one, base=True))
         return got is not None and check.same(got[0], self.run(two, base=True)[0]) and self.fastest([one, two], "add", keep and value._replace(add=keep.add)).add
-
-
-class Waiting(TorchDispatchMode):
-    """Waits for the card after every operation, forward and backward. The stock operations are meant to fail here when a size does not fit in L1, and the error only shows up later in the queue.
-    If more operations are queued by then, they run without their input once the error has been raised, and the process can crash: a bug in the queue of Kohaku-TT 0.1.0, fixed in its 0.1.1 development builds."""
-
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        out = func(*args, **(kwargs or {}))
-        registry.backend().synchronize()
-        return out
 
 
 @contextmanager

@@ -297,7 +297,11 @@ def wait():
 
 
 log, FAIL, WHY = [], set(), ["beyond max L1 size"]
-L.registry.backend = lambda: types.SimpleNamespace(synchronize=wait)
+from p150a_kernels.backends import kohakutt as KTT  # noqa: E402  # its own handling of errors, on a queue that is not the one of the card
+
+KTT.synchronize = wait
+L.registry.backend = lambda: KTT
+check("the backend tells a lack of L1 from other errors", KTT.no_room(RuntimeError("beyond max L1 size")) and not KTT.no_room(RuntimeError("something else")))
 for turned in (False, True):
     m = Whole(2, 2, 64, 32, turned, 64, "cpu")
     log.clear()

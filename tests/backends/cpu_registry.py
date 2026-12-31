@@ -31,6 +31,11 @@ class Fake:
 registry._active = ("kohakutt", Fake)
 """
 CASES = {
+    "the settings of the command line leave the choice of the user alone": """
+import os; from p150a_kernels.backends import registry
+b = registry.backend(); os.environ.pop("KTT_GEMM", None)
+assert b.settings()["KTT_GEMM"] == "1" == os.environ["KTT_GEMM"]
+os.environ["KTT_GEMM"] = "0"; got = b.settings(); assert got["KTT_GEMM"] == "0" == os.environ["KTT_GEMM"] and got["kohakutt"] == b.version()""",
     "a refused call keeps no tensor alive": FAKE + """
 import gc, weakref
 class Tight:

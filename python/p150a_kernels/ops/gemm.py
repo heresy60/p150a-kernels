@@ -1,6 +1,6 @@
 """16 tile_map_gemm, 1 sum_gemm, 19 multi_gemm. All three call one C++ GEMM engine (cpp/ops/gemm/gemm.cpp) with different tile addresses.
 
-Common arguments: fidelity (default: the current setting of the stock operations, see runtime.launch.fidelity), kb (K accumulation block; bits only match if it equals the stock one; 0 = the rule of Kohaku-TT, which is the stock one for bf16 X but not for fp32 X),
+Common arguments: fidelity (default: the current setting of the stock operations, see runtime.launch.fidelity), kb (K accumulation block; bits only match if it equals the stock one; 0 = the rule in cpp/ops/gemm/gemm.cpp, which is the stock one for bf16 X but not for fp32 X),
 plan (bm, bn, nbh, nbw, sh, sw), grid (max columns, rows), one_d (-1 = automatic)."""
 import functools
 

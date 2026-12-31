@@ -63,7 +63,7 @@ def on_card(t):
 
 
 def fidelity(given=None, kernel=None):
-    """Name of the fidelity to run in: `given`, or without it the one a stock operation would be queued in now (KTT_FIDELITY, kohakutt.numerics).
+    """Name of the fidelity to run in: `given`, or without it the one a stock operation would be queued in now (fidelity() of the backend).
     Ask when the program is queued, as the stock operations do. A backward, and the recomputation of a checkpoint inside it, then take the setting that holds where backward() was called;
     that of the forward does not carry over (tests/card/card_fidelity.py). kernel: refuse a fidelity in which this group of kernels was not tested, see refused_in()."""
     name = given or registry.backend().fidelity()

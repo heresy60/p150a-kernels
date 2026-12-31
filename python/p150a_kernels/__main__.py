@@ -23,13 +23,14 @@ def environment():
     from .runtime import tune
 
     b = registry.backend()
+    chosen = b.settings()
     dev = b.device()
     torch.zeros(1).to(dev)
     chip, gx, gy, budget = b.card()
-    return dev, {"backend": registry.name(), "requested_dispatch": os.environ.get("KTT_DISPATCH", "default (Tensix)"), "chip": chip, "grid": [gx, gy], "available_workers": gx * gy,
+    return dev, {"backend": registry.name(), **chosen, "chip": chip, "grid": [gx, gy], "available_workers": gx * gy,
                  "confirmed_dispatch": "probably ETH (12 columns)" if gx == 12 else "probably Tensix (11 columns)" if gx == 11 else "not checked", "active_workers": "not checked (all 120 were confirmed one by one in the ETH test)",
                  "physical_coords": "not checked", "build": b.build_id(), "source": b.build()["commit"], "torch": torch.__version__,
-                 "kohakutt": b.version(), "KTT_GEMM": os.environ.get("KTT_GEMM"), "tuned": os.environ.get("P150A_TUNED", "1") != "0",
+                 "tuned": os.environ.get("P150A_TUNED", "1") != "0",
                  "tuned_plans": sum(k.startswith(f"{gx}x{gy}|") for k in tune.load(chip)),
                  "budget_bytes": budget, "telemetry": telemetry()}
 
@@ -199,7 +200,6 @@ def main():
     a.ops = a.ops.split(",")
     if unknown := sorted(set(a.ops) - set(SCRIPTS)):
         p.error(f"unknown kernels {unknown}, choose from {list(SCRIPTS)}")
-    os.environ.setdefault("KTT_GEMM", "1")
     os.environ.setdefault("TT_METAL_OPERATION_TIMEOUT_SECONDS", "20")
     if a.command == "doctor":
         print(json.dumps(environment()[1], ensure_ascii=False, indent=1))

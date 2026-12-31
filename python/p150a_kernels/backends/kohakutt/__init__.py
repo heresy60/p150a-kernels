@@ -1,6 +1,6 @@
 """All Python that touches Kohaku-TT stays in this folder. Its C++ counterpart is cpp/bindings/kohakutt/ (torch operation registration, bfp8 input passing).
 
-What the shared code uses from a backend: DEVICE_TYPE, library, device, card, grid, fidelity, numerics, synchronize, storage_format, version, metal_version, build, build_id,
+What the shared code uses from a backend: DEVICE_TYPE, library, device, card, grid, fidelity, numerics, synchronize, may_fail, no_room, settings, storage_format, version, metal_version, build, build_id,
 linear_backward, ELEMENTWISE_WAY, other_bits and lokr_by_hand. The last three are about the stock operations of this backend, see stock.py."""
 import functools
 import hashlib
@@ -8,6 +8,7 @@ import json
 import os
 
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from ...autograd import retile, rotate  # noqa: F401  # their old place: training scripts outside this repository still ask the backend for them
 from . import stock
@@ -83,6 +84,27 @@ def synchronize():
     import kohakutt
 
     kohakutt.synchronize()
+
+
+class may_fail(TorchDispatchMode):
+    """Context for stock operations that may not fit in L1. It waits for the card after every operation, forward and backward, because the error only shows up later in the queue.
+    If more operations are queued by then, they run without their input once the error has been raised, and the process can crash: a bug in the queue of Kohaku-TT 0.1.0, fixed in its 0.1.1 development builds."""
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        synchronize()
+        return out
+
+
+def no_room(error):
+    """Whether this RuntimeError says that an operation does not fit in L1."""
+    return "L1" in str(error)
+
+
+def settings():
+    """Sets what the command line (python -m p150a_kernels) assumes for the stock operations, unless the user has set it. Call it before device(). Returns the settings and the version for the records."""
+    os.environ.setdefault("KTT_GEMM", "1")
+    return {"requested_dispatch": os.environ.get("KTT_DISPATCH", "default (Tensix)"), "kohakutt": version(), "KTT_GEMM": os.environ["KTT_GEMM"]}
 
 
 def storage_format(t):
