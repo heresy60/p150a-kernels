@@ -225,6 +225,7 @@ Where the last digits differ, the error against an fp64 reference is the same as
 - The default layout uses 110 cores (11 x 10). Tuned plans for 120 cores are included, but the runtime they need is not.
 - Run one program at a time on the card. Stopping a running program with `SIGKILL` can leave the card in need of a reset.
 - **Not measured.** Training to the end in HiFi4 (we ran 5 to 16 steps, with Krea 2 LoKr factor 8 and MOSS-Image LoRA rank 32), training to the end with a LoRA rank other than 32, and the attention rings, the new ranks and the higher fidelities on 120 cores. LoKr was only measured with a full w2.
+- **With TT-NN alone.** We checked the values of the kernels at small sizes. Real model sizes, the speed and the training of a whole model are not tested yet. All training tables here were measured from Python with Kohaku-TT.
 - **Image quality.** We compared images from trainings with two seeds. Trainings differ a lot from one another, and we saw no consistent difference caused by the kernels.
 - **Card stops up to version 0.3.2.** The card can stop responding during LoKr training (`device timeout in fetch queue wait`) and then needs a reset. The likely cause is a documented hardware bug of Blackhole, but this is not proven. Version 0.4.0 follows the rules that avoid it, and the fixed kernel ran 1,401,000 calls without a stop ([details](docs/architecture.md#multicasts)). Save checkpoints regularly.
 
