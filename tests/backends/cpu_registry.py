@@ -48,6 +48,8 @@ sys.meta_path.insert(0, Block()); import torch, p150a_kernels as pk
 from p150a_kernels import lora, retile, addcast, rotate, tune
 x, w = torch.randn(2, 64, 96), torch.randn(96, 32); k = dict(mode="reference")
 assert torch.equal(pk.tile_map_gemm(x, w, **k), x @ w) and torch.equal(pk.multi_gemm(x, [w, w], **k)[1], x @ w)
+assert torch.equal(pk.tile_map_gemm(x, w, fidelity="HiFi4", **k), x @ w) and torch.equal(pk.sum_gemm([(x, w)], fidelity="HiFi4", **k), x @ w) and torch.equal(pk.multi_gemm(x, [w], fidelity="HiFi4", **k)[0], x @ w)
+lora.lora_up_bwd(torch.randn(64, 32), torch.randn(64, 8), torch.randn(8, 32), fidelity="HiFi4", **k)
 assert torch.equal(pk.sum_gemm([(x, w), (x, w)], **k), x @ w + x @ w) and lora.lora_up_bwd(torch.randn(64, 32), torch.randn(64, 8), torch.randn(8, 32), **k)[1].shape == (8, 32)
 y = torch.randn(1, 64, 256).bfloat16(); assert torch.equal(retile.unstack(retile.stack(y, 8, torch.float32), 8, y.shape, y.dtype), y) and addcast.add(y, y.float()).dtype == y.dtype
 assert len(tune.load("blackhole")) >= 48 and "kohakutt" not in sys.modules""",
@@ -69,6 +71,10 @@ y, d = parts[0].to(bf), parts[1]; assert torch.equal(addcast.add(y, d), (y.to(fp
 from p150a_kernels import auto
 from p150a_kernels.reference import check
 x = torch.ones(32, dtype=torch.bfloat16); bad = {"number": (x,), "format": (x, x.float()), "shape": (x, x.view(1, 32)), "value": (x, x + 1)}
+for dt in (torch.bfloat16, torch.float32):
+    zero = torch.zeros(4, 32, dtype=dt); assert check.same(zero, zero.clone()) and not check.same(zero, -zero) and not check.bits(zero, -zero)[0] and check.same(-zero.t(), -zero.t().clone()), dt
+    assert auto.pick("zero", (str(dt),), lambda: zero, lambda kb: zero if kb == 8 else -zero) == 8, "a block that gives the other zero was taken"
+    assert not check.same(zero + torch.nan, zero + torch.nan), "NaN is never a match"
 for name, y in bad.items():
     assert not check.bits((x, x), y)[0] and not check.bits(y, (x, x))[0], name
     got = auto.call(name, (32,), lambda: (x, x), lambda kb: y); assert len(got) == 2 and all(v.dtype == x.dtype and torch.equal(v, x) for v in got), name
@@ -162,6 +168,29 @@ assert ask() == {"kb": 12, "kb_back": 12, "fused": True, "supply": 1}, ask()
 for other in ({"version": "0.1.1"}, {"version": "not checked"}, {"tt-metal": "v0.82.0"}, {"chip": "next"}): assert ask(**other) is None, other
 def never(): raise SystemExit("asked although the size is not one of these")
 K.version = K.metal_version = K.card = K.grid = never; K._as_checked.cache_clear(); assert K.lokr_by_hand(4, 4, 512, 512, False, 64, "HiFi2") is None""",
+    "a given fidelity is the one of the stock operations on the card, in the reference too": FAKE + """
+import contextlib; from p150a_kernels.runtime import auto
+class On(torch.Tensor): device = property(lambda self: type("D", (), {"type": "tt"})())
+now = [None]
+@contextlib.contextmanager
+def numerics(level):
+    now[0] = level
+    try: yield
+    finally: now[0] = None
+Fake.numerics = staticmethod(numerics); ask = auto.scoped(lambda *a, mode, fidelity=None: (now[0], fidelity)); x = torch.ones(32, 32); on = x.as_subclass(On)
+got = {(m, w): ask(v, mode=m, fidelity="HiFi4") for m in ("reference", "auto", "strict") for w, v in (("card", on), ("pairs", [(x, on)]), ("cpu", [(x, x)]))}
+want = {(m, w): ("HiFi4", None) if m == "auto" or m == "reference" and w != "cpu" else (None, "HiFi4") for m, w in got}; assert got == want, got""",
+    "installations without a version file are told apart by their libraries": """
+import pathlib, types; from p150a_kernels.backends import kohakutt as K
+real = K.loaded_libraries(); assert [os.path.basename(p) for p in real] == ["_ktt_native.so", "_ttnncpp.so", "libtt_metal.so"], real
+assert K.metal_version() == "v0.81.1", K.metal_version()
+import kohakutt_native; kohakutt_native.BUNDLE = pathlib.Path(sys.argv[2] + "/clone"); os.makedirs(sys.argv[2] + "/lib")
+def name(**text):
+    paths = [f"{sys.argv[2]}/lib/{n}.so" for n in text]
+    for p, t in zip(paths, text.values()): open(p, "w").write(t)
+    K.loaded_libraries = lambda: paths; K.libraries_id.cache_clear(); return K.metal_version()
+base = name(a="1", b="2"); assert name(a="1", b="2") == base and base != "not checked", base
+others = [name(a="1", b="3"), name(a="0", b="2"), name(a="12", b=""), name(a="1")]; assert len({base, *others}) == 5, (base, others)""",
     "the linear backward is the one of the backend": FAKE + """
 from p150a_kernels.autograd import kept; from p150a_kernels import lora
 class On(torch.Tensor): device = property(lambda self: type("D", (), {"type": "tt"})())

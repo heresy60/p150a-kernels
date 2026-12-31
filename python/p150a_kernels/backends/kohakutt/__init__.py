@@ -121,8 +121,27 @@ def version():
 
 
 def metal_version():
-    """The TT-Metal version that the wheel carries. A Kohaku-TT built from a clone has no such file."""
+    """The TT-Metal version that the wheel carries. A Kohaku-TT built from a clone has no such file and writes the same version for different states of its code: there the libraries themselves are the name."""
     import kohakutt_native
 
     path = kohakutt_native.BUNDLE / "tt-metal-version"
-    return path.read_text().strip() if path.exists() else "not checked"
+    return path.read_text().strip() if path.exists() else libraries_id()
+
+
+def loaded_libraries():
+    """Paths of the Kohaku-TT, TT-NN and TT-Metal libraries that this process has loaded, sorted by name."""
+    import kohakutt  # noqa: F401  # loads them
+
+    with open("/proc/self/maps") as f:
+        found = {line.split(maxsplit=5)[5].strip() for line in f if line.strip().endswith(("/_ktt_native.so", "/_ttnncpp.so", "/libtt_metal.so"))}
+    return sorted(found, key=os.path.basename)
+
+
+@functools.cache
+def libraries_id():
+    """Short name of the contents of these libraries."""
+    h = hashlib.sha256()
+    for path in loaded_libraries():
+        with open(path, "rb") as f:
+            h.update(hashlib.file_digest(f, "sha256").digest())
+    return "libraries " + h.hexdigest()[:16]

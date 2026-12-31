@@ -25,10 +25,13 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from ..backends import registry
 from ..config import BYTES, Unsupported
 from ..ops.lokr import fused_backward, mix, mm_mix
+from ..reference import check
 from ..runtime import launch as core
 from . import retile
 
 LIMIT = 1.02  # error against fp64, relative to the stock version
+PIECES = 1, 2, 3, 4, 6, 8, 12, 16  # into how many pieces of the tokens the stock version is split if it does not fit in L1
+TOO_LARGE = -1  # Plan.piece: it does not fit in any of them
 
 
 class Plan(NamedTuple):
@@ -37,7 +40,7 @@ class Plan(NamedTuple):
     kb_back: int = 0  # and of the dX product
     fused: bool = False  # lokr_fused (only if the caller asked for it with mcast=True; layers with S < R never use it)
     add: bool = True  # add the base output inside the kernel (only if the caller gave one)
-    piece: int = 0  # tokens the stock version takes at once, 0 = all of them
+    piece: int = 0  # tokens the stock version takes at once, 0 = all of them, TOO_LARGE = it does not run at all
     note: str = ""
     supply: int = -1  # lokr_fused: 1 = only cores without an S column build U, -1 = all cores take turns
 
@@ -67,17 +70,31 @@ def plan(w1, w2t, x):
 
 
 def stock_piece(w1, w2, turned, x):
-    """Tokens the stock version can take at once for this size (0 = no limit). For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows)."""
+    """Tokens the stock version can take at once for this size, 0 = all of them. For layers that always run the stock operations. w2 [R, S], turned: it is used as a transposed copy (output permutation in its rows).
+    None if that is not known: a size that is not measured, or P150A_LOKR_SIZES=known without a stored result. A size whose stock version does not fit even in the smallest pieces is a RuntimeError, and not Unsupported,
+    which would send the caller to that stock version."""
     (s, r), t = w2.shape[::-1], x.numel() // x.shape[-1]
     try:
-        if not core.on_card(x) or t % 32 or not _by_hand(w1, s, r, turned, t) and not core.refused_in("lokr", core.fidelity()):
-            return _find(w1, (s, r), turned, w2.dtype, x).piece
+        if not core.on_card(x):
+            return 0
         _acceptable(w1, s, r, t, w2.dtype, x)
+        if not _by_hand(w1, s, r, turned, t) and not core.refused_in("lokr", core.fidelity()):
+            return _runs(_find(w1, (s, r), turned, w2.dtype, x).piece, w1, s, r, t)
         # The kernels were checked by hand for these sizes (or are not used in this fidelity), the stock version was not: some token counts (3936 with S and R 768) do not fit in L1 although larger ones do
         found = lambda: Plan(False, piece=Measure(*w1.shape, s, r, turned, t, x.device, dtype=x.dtype).stock()[1], note="only the stock version was tried")
-        return _stored("stock|" + _key(w1, s, r, turned, t, x), found, f"how many tokens the stock version takes at once: w1 {w1.shape[0]}x{w1.shape[1]}, w2 {r}x{s}, {t} tokens").piece
+        return _runs(_stored("stock|" + _key(w1, s, r, turned, t, x), found, f"how many tokens the stock version takes at once: {_name(w1, s, r, t)}").piece, w1, s, r, t)
     except Unsupported:
-        return 0
+        return None
+
+
+def _name(w1, s, r, t):
+    return f"w1 {w1.shape[0]}x{w1.shape[1]}, w2 {r}x{s}, {t} tokens"
+
+
+def _runs(piece, w1, s, r, t):
+    if piece == TOO_LARGE:
+        raise RuntimeError(f"the stock operations of this LoKr size do not fit in L1, not even in {PIECES[-1]} pieces of the tokens: {_name(w1, s, r, t)}")
+    return piece
 
 
 def _by_hand(w1, s, r, turned, t):
@@ -87,7 +104,7 @@ def _by_hand(w1, s, r, turned, t):
 
 def _acceptable(w1, s, r, t, dtype, x):
     if s % 32 or r % 32 or t % 32 or max(w1.shape) > 16 or w1.dtype != torch.float32 or dtype != torch.float32 or x.dtype not in BYTES:
-        raise Unsupported(f"LoKr size not supported: w1 {w1.shape[0]}x{w1.shape[1]}, w2 {r}x{s}, {t} tokens, {x.dtype}")
+        raise Unsupported(f"LoKr size not supported: {_name(w1, s, r, t)}, {x.dtype}")
 
 
 def _key(w1, s, r, turned, t, x):
@@ -121,7 +138,7 @@ def _find(w1, shape, turned, dtype, x):
     _acceptable(w1, s, r, t, dtype, x)
     core.fidelity(kernel="lokr")
     key = _key(w1, s, r, turned, t, x)
-    return _stored(key, lambda: Measure(p, q, s, r, turned, t, x.device, dtype=x.dtype).decide(_near(key)), f"a new LoKr size once: w1 {p}x{q}, w2 {r}x{s}, {t} tokens, {core.fidelity()}")
+    return _stored(key, lambda: Measure(p, q, s, r, turned, t, x.device, dtype=x.dtype).decide(_near(key)), f"a new LoKr size once: {_name(w1, s, r, t)}, {core.fidelity()}")
 
 
 def _near(key):
@@ -274,9 +291,9 @@ class Measure:
         return torch.cat([stacked(v, w1, w2t.t(), self.up_p, self.up_q, self.mask, retile.Stack.apply, retile.Unstack.apply) for v in x.split(piece, -2)], -2)
 
     def stock(self, exact=False):
-        """([y, dX, dW1, dW2], piece) of the stock operations. exact: for the uneven values, with y and dX not rounded to bf16 (the products inside are the same). If all tokens at once do not fit in L1 they are split; tokens do not mix, so y and dX stay the same calculation."""
+        """([y, dX, dW1, dW2], piece) of the stock operations. exact: for the uneven values, with y and dX not rounded to bf16 (the products inside are the same). If all tokens at once do not fit in L1 they are split; tokens do not mix, so y and dX stay the same calculation. (None, TOO_LARGE) if no split fits."""
         rows = self.t // 32
-        for n in (v for v in (1, 2, 3, 4, 6, 8, 12, 16) if v >= self.parts):
+        for n in (v for v in PIECES if v >= self.parts):
             piece = -(-rows // n) * 32
             if n > rows:
                 break
@@ -289,7 +306,7 @@ class Measure:
             except RuntimeError as e:
                 if "L1" not in str(e):
                     raise
-        return None, 0
+        return None, TOO_LARGE
 
     def errors(self, got):
         """Relative error of [y, dX, dW1, dW2] against fp64."""
@@ -304,13 +321,13 @@ class Measure:
         """The plan for this size. near: the plan of a similar token count, taken over without timing if it passes. keep: the choice so far, see fastest()."""
         exact, piece = self.stock(exact=True)
         if exact is None:
-            return Plan(False, note="the stock operations do not fit in L1 even in pieces, so there is nothing to compare with")
+            return Plan(False, piece=piece, note="the stock operations do not fit in L1 even in pieces, so there is nothing to compare with")
         want = self.stock()[0]
         allowed = [v * LIMIT for v in self.errors(want)]
 
         def same(part, kb, supply=-1):
             got = self._try(lambda: self.exact(part, kb, supply))
-            return got is not None and torch.equal(got, exact[part])
+            return got is not None and check.same(got, exact[part])
 
         def close(part, kb):
             got = self._try(lambda: self.run(Plan(True, *((kb, 1) if part == 0 else (1, kb)))))
@@ -318,7 +335,7 @@ class Measure:
 
         def passes(value, bits):
             whole = self._try(lambda: self.run(value))
-            if whole is None or not all(torch.equal(whole[i], want[i]) for i in (0, 1) if bits[i]):
+            if whole is None or not all(check.same(whole[i], want[i]) for i in (0, 1) if bits[i]):
                 return False
             if not piece:
                 return all(e <= a for e, a in zip(self.errors(whole), allowed))
@@ -366,7 +383,7 @@ class Measure:
             return False
         one, two = value._replace(add=True), value._replace(add=False)
         got = self._try(lambda: self.run(one, base=True))
-        return got is not None and torch.equal(got[0], self.run(two, base=True)[0]) and self.fastest([one, two], "add", keep and value._replace(add=keep.add)).add
+        return got is not None and check.same(got[0], self.run(two, base=True)[0]) and self.fastest([one, two], "add", keep and value._replace(add=keep.add)).add
 
 
 class Waiting(TorchDispatchMode):

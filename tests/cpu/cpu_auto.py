@@ -118,5 +118,27 @@ for first in (torch.zeros_like(x), x):
     except Unsupported:
         got = "refused"
     check(f"rms_norm with other bits: refused, first call with {'real values' if first is x else 'zeros'}", got == "refused", got)
+# a comparison that breaks off with an error decides nothing: the next call of the shape compares again
+auto.CHOICE.clear()
+BROKEN = [True]
+
+
+def candidate(kb):
+    if kb == 4 and BROKEN[0]:
+        raise RuntimeError("the queue is broken")
+    return x32 if kb == 8 else x32 + 1
+
+
+def picked():
+    try:
+        return auto.pick("breaks off", (1,), lambda: x32, candidate)
+    except RuntimeError as e:
+        return str(e)
+
+
+got = [picked(), picked()]
+check("a comparison that breaks off is an error in every call", got == ["the queue is broken"] * 2, got)
+BROKEN[0] = False
+check("and is made again once it can be finished", picked() == 8, auto.CHOICE)
 print("checks", n, "failed", len(bad))
 sys.exit(bool(bad))

@@ -11,14 +11,21 @@ CHOICE = {}  # (name, grid, fidelity, shape) -> kb or a reason (str); from first
 
 
 def scoped(f):
-    """For functions with a mode and a fidelity: outside the strict mode they also run stock operations, so a given fidelity becomes the setting for the whole call."""
+    """For functions with a mode and a fidelity: outside the strict mode they run stock operations too, so a given fidelity becomes the setting for the whole call. The reference on CPU tensors has no fidelity and needs no backend."""
     @functools.wraps(f)
     def run(*args, mode="strict", fidelity=None, **more):
-        if mode == "strict" or fidelity is None:
+        if fidelity is None or mode == "strict" or mode == "reference" and not _on_card(args):
             return f(*args, mode=mode, fidelity=fidelity, **more)
         with registry.backend().numerics(fidelity):
             return f(*args, mode=mode, **more)
     return run
+
+
+def _on_card(v):
+    """Is there a tensor on the card in these arguments, lists and pairs of tensors included."""
+    from .launch import on_card
+
+    return on_card(v) if isinstance(v, torch.Tensor) else isinstance(v, (tuple, list)) and any(map(_on_card, v))
 
 
 def random_like(seed, *tensors):
@@ -42,7 +49,7 @@ def call(name, shape, reference, candidate, tensors=()):
     They are called as reference(*tensors) and candidate(*tensors, kb=..), for the comparison with random values in place of the tensors."""
     drawn = functools.cache(lambda: random_like(16, *tensors))
     with torch.no_grad():
-        kb = pick(name, shape, lambda: reference(*drawn()), lambda kb: candidate(*drawn(), kb=kb), same=check.same)
+        kb = pick(name, shape, lambda: reference(*drawn()), lambda kb: candidate(*drawn(), kb=kb))
     return reference(*tensors) if kb is None else candidate(*tensors, kb=kb)
 
 
@@ -52,21 +59,23 @@ def key_of(name, shape):
     return name, *grid_key(), fidelity(), *shape
 
 
-def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3), same=torch.equal):
-    """reference() -> stock result, candidate(kb) -> dedicated result, both on values from random_like. Returns the matching kb or None. Each shape is compared only once."""
+def pick(name, shape, reference, candidate, kbs=(16, 4, 8, 2, 1, 12, 6, 3)):
+    """reference() -> stock result, candidate(kb) -> dedicated result, both on values from random_like. Returns the matching kb or None.
+    Each shape is compared only once. An error in the comparison is passed on and nothing is kept, so the next call compares again."""
     from .launch import Unsupported
 
     key = key_of(name, shape)
     if key not in CHOICE:
-        ref, CHOICE[key] = reference(), "no bit-identical kb"
+        ref, found = reference(), "no bit-identical kb"
         for kb in kbs:
             try:
-                hit = same(candidate(kb), ref)
+                hit = check.same(candidate(kb), ref)
             except Unsupported:  # invalid input (ValueError) is passed on
                 continue
             if hit:
-                CHOICE[key] = kb
+                found = kb
                 break
+        CHOICE[key] = found
     hit = CHOICE[key]
     return hit if isinstance(hit, int) else None
 

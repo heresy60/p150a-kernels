@@ -6,14 +6,18 @@ def tuple_of(y):
     return y if isinstance(y, tuple) else (y,)
 
 
+STORED = {2: torch.int16, 4: torch.int32, 8: torch.int64}  # bytes of a value -> the integer with these bits
+
+
 def same(a, b):
-    """The same number of outputs, each with the same shape, format and values."""
-    a, b = tuple_of(a), tuple_of(b)
-    return len(a) == len(b) and all(p.shape == q.shape and p.dtype == q.dtype and torch.equal(p, q) for p, q in zip(a, b))
+    """The same number of outputs, each with the same shape, format and bits: +0 and -0 differ. A NaN is never the same as anything."""
+    a, b = (tuple(v.detach().cpu() for v in tuple_of(y)) for y in (a, b))
+    equal = lambda p, q: torch.equal(p, q) and torch.equal(*(v.view(STORED[v.element_size()]) for v in (p, q)))
+    return len(a) == len(b) and all(p.shape == q.shape and p.dtype == q.dtype and equal(p, q) for p, q in zip(a, b))
 
 
 def bits(ref, new):
-    return same(*(tuple(v.cpu() for v in tuple_of(y)) for y in (ref, new))), "bits"
+    return same(ref, new), "bits"
 
 
 def errors(truth, names, ref, new):

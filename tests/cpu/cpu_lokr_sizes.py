@@ -37,7 +37,7 @@ class Fake(L.Measure):
         self.match, self.off, self.fits, self.dw, self.times, self.ok, self.piece, self.adds, self.ran = match, off, fits, dw, times or {}, stock, piece, add, []
 
     def stock(self, exact=False):
-        return ([torch.tensor([1.0])] * 4 if self.ok else None), self.piece
+        return ([torch.tensor([1.0])] * 4, self.piece) if self.ok else (None, L.TOO_LARGE)
 
     def exact(self, part, kb, supply=-1):
         """fp32 values. kb None is lokr_fused."""
@@ -104,7 +104,7 @@ check("lokr_fused less accurate -> separate", d.ours and not d.fused, d)
 d = Fake(dw=(1.5, 1.5), piece=32).decide()
 check("gradients less accurate -> refused, piece kept", not d.ours and d.piece == 32, d)
 d = Fake(stock=False).decide()
-check("nothing to compare with -> refused", not d.ours, d)
+check("nothing to compare with -> refused, and there is no stock version either", not d.ours and d.piece == L.TOO_LARGE, d)
 f = Fake(times={("fused", True): 0.5})
 f.same13 = False
 check("lokr_fused with other fp32 bits -> separate even if faster", not f.decide().fused)
@@ -234,7 +234,7 @@ for name, args in (("width not a multiple of 32", (w1, w(240, 128), card(64, 192
         check("refuses " + name, False)
     except Unsupported:
         check("refuses " + name, len(made) == 3)
-check("stock piece of a refused size", L.stock_piece(w1, torch.zeros(128, 240), False, card(64, 1920)) == 0 and L.stock_piece(w1, torch.zeros(128, 256), False, card(64)) == 0)
+check("stock piece: 0 for all tokens at once, None for a size that is not measured", L.stock_piece(w1, torch.zeros(128, 256), False, card(64)) == 0 and L.stock_piece(w1, torch.zeros(128, 240), False, card(64, 1920)) is None)
 before, count = L.Measure, len(made)
 L.Measure = lambda *a, **k: made.append(a) or types.SimpleNamespace(stock=lambda: (None, 1024 if a[5] == 3936 else 0))
 hand = lambda t: L.stock_piece(w1, torch.zeros(768, 768), False, card(t, 6144))
@@ -243,10 +243,26 @@ check("and the plan of the kernels stays", L.plan(w1, w(768, 768), card(3936, 61
 L.PLANS.clear()
 check("the next process reads the stock result too", hand(3936) == 1024 and len(made) == count + 2)
 os.environ["P150A_LOKR_SIZES"] = "known"
-check("known: nothing is tried, no limit is reported", hand(3904) == 0 and len(made) == count + 2)
+check("known: nothing is tried, and the answer is not known", hand(3904) is None and L.stock_piece(w1, torch.zeros(128, 256), False, card(192)) is None and len(made) == count + 2)
 del os.environ["P150A_LOKR_SIZES"]
 check("not on the card: nothing is tried", L.stock_piece(w1, torch.zeros(768, 768), False, torch.zeros(1, 3936, 6144, dtype=torch.bfloat16)) == 0 and len(made) == count + 2)
-check("part of a tile of tokens: nothing is tried", hand(3930) == 0 and len(made) == count + 2)
+check("part of a tile of tokens: nothing is tried", hand(3930) is None and len(made) == count + 2)
+
+
+def refused(f):
+    """The error of a size whose stock version does not fit even in pieces. Unsupported would send the caller to that stock version."""
+    try:
+        return f"no error, {f()}"
+    except RuntimeError as e:
+        return "" if "16 pieces" in str(e) and "768x768" in str(e) else repr(e)
+
+
+L.Measure = lambda *a, **k: made.append(a) or types.SimpleNamespace(stock=lambda: (None, L.TOO_LARGE))
+got = [refused(lambda: hand(4000)), refused(lambda: hand(4000))]
+check("the stock version does not fit even in pieces: an error, from the stored result too", got == ["", ""] and len(made) == count + 3, got)
+L.PLANS.clear()
+check("the next process says the same", refused(lambda: hand(4000)) == "" and len(made) == count + 3)
+made.pop()
 L.Measure = before
 by_hand = lambda s, r, t=4160, turned=False: L.plan(w1, w(s, r).contiguous() if turned else w(s, r), card(t, 8 * s))
 got = [by_hand(768, 768), by_hand(768, 192), by_hand(768, 2048), by_hand(2048, 768), by_hand(2048, 768, 1088), by_hand(768, 2048, 32), by_hand(768, 768, turned=True)]
@@ -304,6 +320,13 @@ for turned in (False, True):
         check(f"an error at product {at} is met right after it, then the tokens are split", piece == 32 and ops[i - 2 : i] == ["bmm", "wait"] and ops[:i].count("bmm") == at and ops.count("error") == 1, ops[: i + 3])
         check("and the result is the same calculation", all(torch.allclose(a.float(), b.float(), rtol=1e-2, atol=1e-2) for a, b in zip(out, out2)))
         check("and nothing waits any more afterwards", "wait" not in ops[ops.index("after") :] and torch.is_grad_enabled(), ops[ops.index("after") :])
+    log.clear()
+    FAIL.update(range(1, 40))
+    m.parts = 1
+    with Seen():
+        out3, piece = m.stock()
+    FAIL.clear()
+    check("a size that fits in no piece is not one without a limit", out3 is None and piece == L.TOO_LARGE, piece)
     log.clear()
     FAIL.add(2)
     WHY[0], m.parts = "something else", 1
