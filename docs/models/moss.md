@@ -2,7 +2,9 @@
 
 English | [한국어](moss.ko.md)
 
-As of 2026-12-31, version 0.6.0. MOSS-Image-Base, one p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA or LoKr with a full-size W2, on 246 layers in 41 blocks, base weights in bf16, 42 transformer blocks. Stock operations = the same model code with the stock operations and every block checkpointed.
+As of 2026-12-31, version 0.6.0. MOSS-Image-Base, one p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA or LoKr with a full-size W2, on 246 layers in 41 blocks, base weights in bf16, 42 transformer blocks.
+
+**Stock operations** means the same model code with the stock operations and every block checkpointed. With LoKr it also uses the tile kernel `retile` of this package, because that was the fastest way we found. So the LoKr speedups leave out what `retile` saves. It was a Python kernel when the table was measured and is C++ since version 0.5.0, with the same bits and, in the trainings where we compared them, the same step times.
 
 ## Training step
 
@@ -18,12 +20,12 @@ As of 2026-12-31, version 0.6.0. MOSS-Image-Base, one p150a, 110 cores, `kohakut
 - **Stock operations** and **With the kernels**: one image, measured in turns within one run. Medians of 10 and 30 steps. Forward, backward, optimizer and reading the loss are included. Measured before the multicasts were fixed. With the fix, LoRA rank 32 and LoKr factor 8 at 1024x1024 changed by less than 1%.
 - **Real training**: 20 images, gradients checked for `inf` in every step. LoRA is from version 0.4.0, LoKr from version 0.6.0 (2026-12-31).
 - With the kernels, `attention_backward` runs on rings. At 1024x1024, 40 other blocks also use `attention_ring.ordinary`. At 512x512 they do not, because it is 1 to 2 ms per step slower there.
-- `KTT_NORM_DYNAMIC=0` in all columns. LoKr with the stock operations = the fastest way we found with them, including the Python tile kernel `retile`.
+- `KTT_NORM_DYNAMIC=0` in all columns.
 - With the kernels the card lowers its clock: [clock and power](../results.md#clock-and-power). With version 0.3.0, LoRA at 1024x1024 took 1.505 s in the first step at 1,350 MHz and 1.63 to 1.64 s once the chip was close to 80 °C and ran at about 1,200 MHz.
 
 ## Where the time went
 
-"After" contains changes on the model side as well as the kernels of this repository. LoRA rank 32 at 1024x1024 on 2026-12-25, added one by one from the top, all in one run:
+The gain comes from the kernels of this repository and from changes on the model side. LoRA rank 32 at 1024x1024 on 2026-12-25, added one by one from the top, all in one run:
 
 | Added | Step | Saved |
 |---|---:|---:|
@@ -74,24 +76,24 @@ We have not trained to the end with a rank other than 32.
 
 ## Card memory
 
-Peak during a step, one image with 64 text tokens. The card has 31.58 GiB.
+Peak during a step. The card has 31.58 GiB.
 
-| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Free |
-|---|---|---|---|---:|---:|---:|
-| MOSS-Image | LoRA | rank 32 | 1024x1024 | 18.96 GiB | 25.10 GiB | 6.48 GiB |
-| MOSS-Image | LoRA | rank 32 | 512x512 | 11.51 GiB | 15.80 GiB | 15.78 GiB |
-| MOSS-Image | LoKr | factor 8 | 1024x1024 | 19.21 GiB | 24.84 GiB | 6.74 GiB |
-| MOSS-Image | LoKr | factor 8 | 512x512 | 11.70 GiB | 18.80 GiB | 12.78 GiB |
-| MOSS-Image | LoKr | factor 16 | 1024x1024 | 18.81 GiB | 24.45 GiB | 7.13 GiB |
-| MOSS-Image | LoKr | factor 16 | 512x512 | 11.32 GiB | 18.24 GiB | 13.34 GiB |
+| Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | With the kernels, longest caption | Free |
+|---|---|---|---|---:|---:|---:|---:|
+| MOSS-Image | LoRA | rank 32 | 1024x1024 | 18.96 GiB | 25.10 GiB | 25.64 GiB | 5.94 GiB |
+| MOSS-Image | LoRA | rank 32 | 512x512 | 11.51 GiB | 15.80 GiB | 16.05 GiB | 15.53 GiB |
+| MOSS-Image | LoKr | factor 8 | 1024x1024 | 19.21 GiB | 24.84 GiB | 25.35 GiB | 6.23 GiB |
+| MOSS-Image | LoKr | factor 8 | 512x512 | 11.70 GiB | 18.80 GiB | - | 12.78 GiB |
+| MOSS-Image | LoKr | factor 16 | 1024x1024 | 18.81 GiB | 24.45 GiB | 24.94 GiB | 6.64 GiB |
+| MOSS-Image | LoKr | factor 16 | 512x512 | 11.32 GiB | 18.24 GiB | 18.60 GiB | 12.98 GiB |
 
-The longest caption of our training images has 70 tokens. With it LoRA peaked at 25.43 GiB at 1024x1024 and at 16.05 GiB at 512x512 in the real trainings. In another run over 26 images the peak at 1024x1024 was 25.64 GiB. LoKr peaked at 25.35 GiB (factor 8, 1024x1024), 24.94 GiB (factor 16, 1024x1024) and 18.60 GiB (factor 16, 512x512).
+The first two columns are the same image with 64 text tokens. The longest caption of our training images has 70. Free is counted from the highest value of the row. "-" was not measured. The LoRA value for the longest caption at 1024x1024 is from a training with 26 images, the others from the trainings with 20 images in the table at the top. There LoRA peaked at 25.43 GiB at 1024x1024.
 
 ## Accuracy
 
 Relative L2 error against a CPU fp32 reference at 512x512 with the real weights. Every block gets the reference input; the card gradient is chained from the last block to the first.
 
-| Value | Card, stock operations | Card, after |
+| Value | Card, stock operations | Card, with the kernels |
 |---|---:|---:|
 | Output of one block, median | 0.282% | 0.283% |
 | LoRA gradients, blocks 0-21, median | 4.09% | 4.12% |
@@ -111,6 +113,6 @@ Since then the residual sums use `gated_add` with `way=1`, and the time embeddin
 - In the front blocks this model reacts strongly to tiny differences. A CPU with bf16 is off by as much, and the values differ a lot between images, so the first row does not show an improvement.
 - For LoKr factor 8, three blocks were checked on their own against fp64 at 512x512: the output and adapter gradient errors are at the level of the stock operations. LoKr has not been checked on the whole model. LoKr factor 8 and 16 were trained for 2,500 steps at 512x512 and 500 steps at 1024x1024 without a wrong value (`inf` or `NaN`).
 
-An earlier check of the same effect, from 2026-12-25: when the card runs from end to end, small forward differences of this model grow in blocks 22 to 27, and the gradients of the front blocks (0-21) match the reference less well. The stock operations behave the same way: over 28 runs with 0.1% noise on the input, the mean cosine similarity is 0.659 with the stock operations and 0.618 after. The first 14 runs gave 0.664 and 0.580, and 14 more with new noise gave 0.654 and 0.655.
+An earlier check of the same effect, from 2026-12-25: when the card runs from end to end, small forward differences of this model grow in blocks 22 to 27, and the gradients of the front blocks (0-21) match the reference less well. The stock operations behave the same way: over 28 runs with 0.1% noise on the input, the mean cosine similarity is 0.659 with the stock operations and 0.618 with the kernels. The first 14 runs gave 0.664 and 0.580, and 14 more with new noise gave 0.654 and 0.655. The two sets disagree, so this does not show a difference between the two.
 
 Raw samples: [../data/moss_steps.json](../data/moss_steps.json)

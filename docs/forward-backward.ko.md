@@ -16,20 +16,20 @@
 
 | 순전파 | 역전파 | 남길 것 |
 |---|---|---|
-| **선형층, W 고정.** `y = x W^T`, x `[.., M, K]`, W `[N, K]`: `tile_map_gemm({x}, {W, true})`가 `[.., M, N]`을 준다 | dx `[.., M, K]` = `tile_map_gemm({d}, {W})` | W |
-| **LoRA 내려가기.** `h = x A^T`, A fp32 `[R, K]`: `out`을 fp32로 한 `tile_map_gemm({x}, {A, true})`가 `[.., M, R]`을 준다 | dx 가운데 어댑터의 몫 = `tile_map_gemm({dh}, {A})`. dA `[R, K]` = `token_gram(dh, x, R, K)` | x, A |
-| **LoRA 올라가기와 본체 곱.** `y = x W^T + h B^T`, B fp32 `[N, R]`: `out`을 bf16으로 한 `sum_gemm({{x, {W, true}, bf16}, {h, {B, true}, fp32}})` | `lora_up_bwd(d, h, {B, true})`가 dh `[.., T, R]`과 dB `[N, R]`을 fp32로 준다. dx 전체를 한 번에: `sum_gemm({{d, {W}}, {dh, {A}, bf16}})` | h, A, B, W |
-| **LoKr, S ≥ R.** `save_z`를 켠 `mm_mix(x, w, w1, Q, sizes)`가 y `[.., T, P * R]`과 Z `[T/32, Q * 32, R]`을 준다. 본체의 출력은 `addend`로 넘길 수 있다 | dx와 dw2: `lokr_fused(d, x, w1, w)`. dw1: `slice_gram(d, Z, P, Q, R)`, 아래 규칙 참고 | x, w1, w2, Z |
+| **선형층, W 고정.** `y = x W^T`, x `[.., M, K]`, W `[N, K]`: `tile_map_gemm({x}, {W, true})`가 `[.., M, N]`을 줍니다 | dx `[.., M, K]` = `tile_map_gemm({d}, {W})` | W |
+| **LoRA 내려가기.** `h = x A^T`, A fp32 `[R, K]`: `out`을 fp32로 한 `tile_map_gemm({x}, {A, true})`가 `[.., M, R]`을 줍니다 | dx 가운데 어댑터의 몫 = `tile_map_gemm({dh}, {A})`. dA `[R, K]` = `token_gram(dh, x, R, K)` | x, A |
+| **LoRA 올라가기와 본체 곱.** `y = x W^T + h B^T`, B fp32 `[N, R]`: `out`을 bf16으로 한 `sum_gemm({{x, {W, true}, bf16}, {h, {B, true}, fp32}})` | `lora_up_bwd(d, h, {B, true})`가 dh `[.., T, R]`과 dB `[N, R]`을 fp32로 줍니다. dx 전체를 한 번에: `sum_gemm({{d, {W}}, {dh, {A}, bf16}})` | h, A, B, W |
+| **LoKr, S ≥ R.** `save_z`를 켠 `mm_mix(x, w, w1, Q, sizes)`가 y `[.., T, P * R]`과 Z `[T/32, Q * 32, R]`을 줍니다. 본체의 출력은 `addend`로 넘길 수 있습니다 | dx와 dw2: `lokr_fused(d, x, w1, w)`. dw1: `slice_gram(d, Z, P, Q, R)`, 아래 규칙 참고 | x, w1, w2, Z |
 | **LoKr, S < R.** Z `[T/32, P * 32, S]` = `mix(x, w1)`(조각은 `flat`), 그다음 y = `mm_mix(Z, w, 없음, P, sizes)` | dx와 V `[T/32, P * 32, S]`: `flip`과 `save_z`를 켠 `mm_mix(d, w', w1, P, x의 모양)`. dw1: `slice_gram(V, x, P, Q, S)`. dw2 `[R, S]`: `token_gram(d, Z, R, S)` | x, w1, w2, Z |
 
 LoKr은 `y = x kron(w1, w2)^T`이고 x는 `[.., T, Q * S]`, w1은 fp32 `[P, Q]`, w2는 fp32 `[R, S]`입니다. `w`는 w2를 뒤집은 것입니다. w2가 `[R, S]`로 저장되어 있으면 `{w2, true}`입니다. `w'`는 반대 방향인 `{w2}`입니다.
 
 | 커널 | 순전파가 되는 크기 | 역전파가 되는 크기 |
 |---|---|---|
-| 선형층 | K가 32의 배수 | N이 32의 배수. 역전파의 곱에서는 N이 K가 되기 때문이다 |
+| 선형층 | K가 32의 배수 | N이 32의 배수. 역전파의 곱에서는 N이 K가 되기 때문입니다 |
 | LoRA 내려가기 | K가 32의 배수 | R, K, 행의 수가 32의 배수 |
-| LoRA 올라가기 | K와 R이 32의 배수. 한 합에 들어가는 가중치는 모두 같은 방향으로 저장되어 있어야 한다 | N과 행의 수가 32의 배수, R은 1에서 256까지. 더 큰 랭크는 두 번에 나눈다. dh는 `tile_map_gemm({d}, {B})`, dB는 HiFi4로 `token_gram(h, d, R, N)`이고 `[R, N]`으로 나온다 |
-| LoKr | S, R, 행의 수가 32의 배수, P와 Q는 16까지 | 같다 |
+| LoRA 올라가기 | K와 R이 32의 배수. 한 합에 들어가는 가중치는 모두 같은 방향으로 저장되어 있어야 합니다 | N과 행의 수가 32의 배수, R은 1에서 256까지. 더 큰 랭크는 두 번에 나눕니다. dh는 `tile_map_gemm({d}, {B})`, dB는 HiFi4로 `token_gram(h, d, R, N)`이고 `[R, N]`으로 나옵니다 |
+| LoKr | S, R, 행의 수가 32의 배수, P와 Q는 16까지 | 같음 |
 
 순전파는 되지만 역전파는 안 되는 크기가 있습니다. `[64, 64] x [64, 33]`이 그렇습니다. 역전파에서 33이 K가 됩니다.
 
@@ -58,13 +58,13 @@ L1에 들어가는 배치도 있어야 합니다. `plan()`이 카드 없이 알�
 | 순전파 | 역전파 | 남길 것 |
 |---|---|---|
 | `silu(x)`: 프레임워크 | `elementwise(silu_bwd, {d, x})` | x |
-| `silu(u) v`: `elementwise(swiglu, {u, v})` | `elementwise(swiglu_bwd, {d, u, v})`가 du, dv를 준다 | u, v |
-| `y sigmoid(z)`: `elementwise(gate, {y, z})` | `elementwise(gate_bwd, {d, y, z})`가 dy, dz를 준다 | y, z |
-| `h + a z`, a는 벡터: `elementwise(gated_add, {h, z}, {a})` | dh = d. `scale_bwd(d, z, a, false)`가 dz와 da를 준다 | z, a |
-| `a n + b`, a와 b는 벡터: `elementwise(modulate, {n}, {a, b})` | `scale_bwd(d, n, a, true)`가 dn, da, db를 준다. db는 a의 모양으로 나온다 | n, a, b의 모양 |
+| `silu(u) v`: `elementwise(swiglu, {u, v})` | `elementwise(swiglu_bwd, {d, u, v})`가 du, dv를 줍니다 | u, v |
+| `y sigmoid(z)`: `elementwise(gate, {y, z})` | `elementwise(gate_bwd, {d, y, z})`가 dy, dz를 줍니다 | y, z |
+| `h + a z`, a는 벡터: `elementwise(gated_add, {h, z}, {a})` | dh = d. `scale_bwd(d, z, a, false)`가 dz와 da를 줍니다 | z, a |
+| `a n + b`, a와 b는 벡터: `elementwise(modulate, {n}, {a, b})` | `scale_bwd(d, n, a, true)`가 dn, da, db를 줍니다. db는 a의 모양으로 나옵니다 | n, a, b의 모양 |
 | SiTU, `[.., M, 2C]`에서 `[.., M, C]`: `situ(x, up, gate)` | `situ_bwd(d, x, up, gate)` | x |
-| 질의나 키의 RMS 정규화와 회전 임베딩: `norm_rotate(x, weight, cos, sin, eps)` | `norm_rotate_bwd(d, x, weight, cos, sin, eps)`. 가중치의 기울기는 없다. 고정된 가중치만 된다 | x, 가중치, 표 |
-| 회전 임베딩: `rotate(x, cos, sin, sizes)` | `rotate(d, cos, sin', x의 모양)`. sin'는 sin의 128열을 반씩 바꾼 것이다 | 표 |
+| 질의나 키의 RMS 정규화와 회전 임베딩: `norm_rotate(x, weight, cos, sin, eps)` | `norm_rotate_bwd(d, x, weight, cos, sin, eps)`. 가중치의 기울기는 없습니다. 고정된 가중치만 됩니다 | x, 가중치, 표 |
+| 회전 임베딩: `rotate(x, cos, sin, sizes)` | `rotate(d, cos, sin', x의 모양)`. sin'는 sin의 128열을 반씩 바꾼 것입니다 | 표 |
 | 타일을 다른 모양으로: `retile(x, sizes, format)` | `retile(d, x의 모양, x의 형식)` | 없음 |
 | `y + e`, e는 fp32: `add_cast(y, e)` | dy = d. de는 d를 fp32로 바꾼 것: `retile(d, e의 모양, fp32)` | 없음 |
 
@@ -73,10 +73,10 @@ L1에 들어가는 배치도 있어야 합니다. `plan()`이 카드 없이 알�
 | `silu_bwd`, `swiglu`, `gate`와 그 역전파 | 두 차원 이상이면 모두 |
 | `gated_add` | 두 차원 이상이면 모두 |
 | `modulate` | 행이 32의 배수 |
-| `scale_bwd` | 행렬 하나, `[1, .., T, C]`. 그래서 `[2, 256, 2048]`은 `modulate`는 되고 그 역전파는 안 된다 |
+| `scale_bwd` | 행렬 하나, `[1, .., T, C]`. 그래서 `[2, 256, 2048]`은 `modulate`는 되고 그 역전파는 안 됩니다 |
 | `situ` | 2C가 64의 배수 |
-| `norm_rotate` | 시퀀스 하나, `[1, .., T, 헤드 수 * 128]`. 가중치는 `[128]` bf16이나 fp32, 표는 fp32 `[T, 64]`이고 cos의 앞 절반과 sin의 뒤 절반이다 |
-| `rotate` | 헤드는 128개 값. 표는 fp32 `[행, 128]`이고, x의 값 128개마다 한 행이다 |
+| `norm_rotate` | 시퀀스 하나, `[1, .., T, 헤드 수 * 128]`. 가중치는 `[128]` bf16이나 fp32, 표는 fp32 `[T, 64]`이고 cos의 앞 절반과 sin의 뒤 절반입니다 |
+| `rotate` | 헤드는 128개 값. 표는 fp32 `[행, 128]`이고, x의 값 128개마다 한 행입니다 |
 | `retile`, `add_cast` | 마지막 두 차원이 32의 배수 |
 
 ## 규칙

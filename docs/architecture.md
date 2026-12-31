@@ -33,12 +33,24 @@ A documented hardware bug of Blackhole can stop the NoC: a multicast that reserv
 
 We could not tell which of the two caused the stops: each change on its own also ran 441,000 calls without one.
 
+**The stops.** Up to version 0.3.2 the card could stop responding during LoKr training (`device timeout in fetch queue wait`), and then needed a reset. We saw this three times in Krea 2 LoKr training at 512x512, in steps 19, 20 and 747. The third time we read the state of the cores: all of them were in `lokr_fused`, and three of its multicasts were stuck. So the bug above is the likely cause, but this is not proven. In a test that only repeats this backward, the old kernel stopped once in about 197,000 calls, and the fixed one ran 1,401,000 calls without a stop. As the old kernel stopped only once, there is still a chance of about 12% that this was luck (calculated).
+
 ## Precision rules
 - The matrix products and the LoRA and LoKr kernels run in the math fidelity in which a stock operation would run at that moment (`KTT_FIDELITY`, `kohakutt.numerics`, HiFi2 by default, fp32 accumulation). They read it when a program is queued, so a backward, and the recomputation of a checkpoint inside it, take the setting that holds where `backward()` is called. A `fidelity=` argument goes before the setting. A fidelity that the tests do not cover raises `Unsupported` (the table is in `cpp/core/checks.cpp`).
 - The ordinary attention ring (`attention_ring.ordinary`) runs in the fidelity of its forward, which `attention_ring.rows(lse)` stores. Asking for another one is a `ValueError`. The precise ring and dB of `lora_up_bwd_separate` are always in HiFi4.
 - Values are rounded at the same places as in the stock operations. `gated_add` with `way=1` rounds the sum once instead of twice, like a CPU.
 - A different K block (`kb`) changes the order of summation and therefore the last digits. `auto` compares the bits with the stock operation once per shape, keeps the `kb` that matches, and uses the stock operation if none does.
 - Kernels that cannot be bit-identical (dW1 and dW2 of `LoKrTile`, `lora_up_bwd`, `attention_backward`) are tested against fp64: their error must not exceed that of the stock operations.
+
+## Check of LoKr sizes
+The best K blocks and LoKr kernels depend on the size. The Python package finds them by itself (`autograd/lokr_sizes.py`).
+
+- The first time a size is met (w1, w2, token count and fidelity), it is compared once with the stock operations on random values. This takes 1 to 10 seconds. The result is stored in `~/.cache/p150a_kernels/` and used again only with the same backend, TT-Metal version, chip and kernels.
+- y and dX must have the same bits even before rounding to bf16. The errors of dW1 and dW2 against fp64 may be at most 2% above those of the stock operations. If the stock block does not fit in L1, or in HiFi4, where the bits differ, the error decides instead.
+- `mcast=True` and `base=` only take effect where they are faster.
+- `Unsupported` is raised if a side of w1 is over 16, if a side of w2 is not a multiple of 32, or if a size does not pass. The caller should then run the stock operation. Some token counts do not fit in L1 with the stock operation: `autograd.lokr_sizes.stock_piece` returns how many tokens it can take at once.
+- Sizes for models of width 3072, 3840, 4096, 4608 and 6144 with factor 4, 8 and 16 are already in `configs/lokr/`.
+- `P150A_LOKR_SIZES=known` turns the check off.
 
 ## Backend boundary
 - The kernels do not depend on one backend. Code that depends on Kohaku-TT is only in `cpp/bindings/kohakutt/` and `python/p150a_kernels/backends/kohakutt/`.

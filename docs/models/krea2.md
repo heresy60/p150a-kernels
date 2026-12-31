@@ -2,7 +2,9 @@
 
 English | [한국어](krea2.ko.md)
 
-As of 2026-12-31, version 0.6.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, bfp8 base weights, 28 transformer blocks. Stock operations = the same training script without the C++ kernels and without the functions that need no new device code. The Python tile kernels (`retile`, `addcast`, `rotate`) are on in both columns.
+As of 2026-12-31, version 0.6.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, bfp8 base weights, 28 transformer blocks.
+
+**Stock operations** means the same training script with only the tile kernels `retile`, `addcast` and `rotate` of this package, and without its other kernels and the functions that need no new device code. So the speedup leaves out what these three save. They were Python kernels when the table was measured and are C++ since version 0.5.0, with the same bits and, in the trainings where we compared them, the same step times.
 
 ## Training step
 
@@ -19,7 +21,7 @@ As of 2026-12-31, version 0.6.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1
 \* Measured on 2026-12-31 with version 0.6.0.
 
 - **Stock operations** and **With the kernels**: one image with 64 text tokens, two runs of each in turns. Medians of 10 and 30 steps, without the first 6 steps of every run. The stock operations are from 2026-12-26, the kernels from 2026-12-27 with version 0.4.0, before the multicasts were fixed. With the fix, four of these settings (rank 32 and factor 8) changed by less than 1%.
-- **Real training**: 26 images, each caption padded only to its own multiple of 32 tokens, gradients checked for `inf` in every step. "-" means that it did not fit: factor 4 ran out of memory in step 4. Factor 8 is from version 0.4.0, the others are from version 0.6.0 (2026-12-31).
+- **Real training**: 26 images, each caption padded only to its own multiple of 32 tokens, gradients checked for `inf` in every step. "-" means that it did not fit: factor 4 ran out of memory in step 4 ([why](#card-memory)). Factor 8 is from version 0.4.0, the others are from version 0.6.0 (2026-12-31).
 - With the kernels = all kernels that apply, the functions without new device code, the attention in HiFi4 as described [below](#attention-in-hifi4), `gated_add` with `way=1`, the time embedding and modulation values computed in HiFi4, and `attention_backward` on rings. `KTT_NORM_DYNAMIC=0` in all columns.
 - With the kernels of 0.3.0 the card ran at 1,140 to 1,340 MHz instead of 1,350 MHz, which cost part of the gain: [clock and power](../results.md#clock-and-power).
 - Factor 4 was run with every block checkpointed, and was not measured at 1024x1024.
@@ -63,6 +65,8 @@ Peak during a step. The card has 31.58 GiB.
 
 The first two columns are the same image with 64 text tokens. The longest caption of our training images has 96. Free is counted from the highest value of the row. The LoRA value for the longest caption at 1024x1024 was measured on 2026-12-30, in one pass over 26 images, the others in the step with the longest caption of a real training.
 
+Factor 4 trains 801 million values, factor 8 200 million and factor 16 50 million. Each value needs a weight, a gradient and two AdamW states in fp32. That is 11.94 GiB with factor 4, 2.98 GiB with factor 8 and 0.75 GiB with factor 16 (calculated). With one image factor 4 leaves 2.33 GiB free. Our 26 images need more than that: they have longer captions and four shapes (two image sizes, each with 64 and 96 text tokens), and the card keeps the programs of every shape.
+
 ## Accuracy
 
 Relative L2 error of the adapter gradients against an fp32 CPU reference, median / P95 over 112 layers. Each transformer block is run on its own with the same input, weights and upstream gradient.
@@ -74,7 +78,7 @@ Relative L2 error of the adapter gradients against an fp32 CPU reference, median
 | LoKr W2 | 0.85% / 1.49% | 1.85% / 2.69% | 1.85% / 2.65% |
 | LoKr W1 | 0.86% / 1.63% | 2.09% / 2.88% | 2.09% / 2.99% |
 
-The smallest cosine similarity with the kernels is 0.99925. Two parts of the model are not in this table: one block whose attention backward uses fp32 formulas (now `attention_backward`), and the text layers, which keep the stock operations. The bit-identical kernels in the README table add no error at all. The table was measured in HiFi2 and without the functions that need no new device code. With them the medians change by less than 0.01 percentage points.
+The smallest cosine similarity with the kernels is 0.99925. Two parts of the model are not in this table: the text layers, which keep the stock operations, and one block that now uses `attention_backward`. Its attention backward was built from stock operations in fp32 when the table was measured ([its accuracy](../results.md#accuracy-of-attention_backward)). The kernels that are bit-identical according to the README add no error at all. The table was measured in HiFi2 and without the functions that need no new device code. With them the medians change by less than 0.01 percentage points.
 
 The tables on this page are older than `gated_add` with `way=1` and the modulation values in HiFi4. We checked these two on the whole model (LoRA rank 32, 512x512, 26 images, CPU fp32 reference). The median error of the adapter gradients fell from 7.1% to 5.9% in the last 7 blocks and from 7.4% to 6.4% in the 7 blocks before them. In the earlier blocks the error varies too much between images (5% to over 200%) to tell: it fell in 11 of the 26 images.
 

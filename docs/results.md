@@ -7,7 +7,9 @@ Training results per model:
 - [Krea 2](models/krea2.md)
 - [MOSS-Image](models/moss.md)
 
-This page has the times of the kernels themselves, which depend on the layer sizes and not on the model. One p150a, 110 cores, `kohakutt` 0.1.0. The matrix multiplications and `LoKrTile` (without `base=`) were measured on 2026-12-28 with version 0.4.0. `gated_add`, `situ` and `norm_rotate` are from 2026-12-26 and the rest from 2026-12-25. Of those, `Down` and `LoKrTile` with `base=` also use the multicasts that changed in 0.4.0, and we did not measure them again.
+This page has the times of the kernels themselves, which depend on the layer sizes and not on the model. It also says [which version](#versions-behind-the-training-tables) each step time of the training tables is from. One p150a, 110 cores, `kohakutt` 0.1.0. The matrix multiplications and `LoKrTile` (without `base=`) were measured on 2026-12-28 with version 0.4.0. `gated_add`, `situ` and `norm_rotate` are from 2026-12-26 and the rest from 2026-12-25. Of those, `Down` and `LoKrTile` with `base=` also use the multicasts that changed in 0.4.0, and we did not measure them again.
+
+`retile`, `addcast`, `rotate`, `situ` and `norm_rotate` were Python kernels when they were measured. Version 0.5.0 replaced them with C++. The bits are the same, and with 4160 tokens the times differ by less than 0.5%, except for `norm_rotate_bwd`, which takes about 5% less.
 
 ## Kernels on their own
 
@@ -126,9 +128,20 @@ Step times with everything in the given fidelity, medians of steps 5 to 15, one 
 
 ## LoKr sizes of other widths
 
-LoKr sizes used by models of width 3072, 3840, 4096, 4608 and 6144 were tested again on random values with the kernels of 0.4.0, with factor 4, 8 and 16 at 1088 and 4160 tokens and four of them also at 4096 (110 cases). All pass the rules in the README. Forward plus backward of one adapter layer takes 38% to 92% less time than with the stock operations. During this test the process ended once with a segmentation fault, right after a stock operation had reported that it does not fit in L1. The card kept working, and the same size passed three times afterwards. The likely cause is the work queue of Kohaku-TT 0.1.0: after an operation fails, work that is already queued can still run without the missing result. This needs a program that catches such an error and goes on, as the check of a new LoKr size does.
+LoKr sizes used by models of width 3072, 3840, 4096, 4608 and 6144 were tested again on random values with the kernels of 0.4.0, with factor 4, 8 and 16 at 1088 and 4160 tokens and four of them also at 4096 (110 cases). All pass [the rules](architecture.md#check-of-lokr-sizes). Forward plus backward of one adapter layer takes 38% to 92% less time than with the stock operations. During this test the process ended once with a segmentation fault, right after a stock operation had reported that it does not fit in L1. The card kept working, and the same size passed three times afterwards. The likely cause is the work queue of Kohaku-TT 0.1.0: after an operation fails, work that is already queued can still run without the missing result. This needs a program that catches such an error and goes on, as the check of a new LoKr size does.
 
 Up to version 0.4.0 `lokr_fused` refused every R that is more than 12 tiles and not a multiple of 12 tiles. That affects 22 of the sizes above, all of width 3840, 4096 or 4608 with factor 4 or 8. Version 0.4.1 accepts them. The whole LoKr backward (dX, dW1 and dW2) then takes 12% to 70% less time than with separate programs for 21 of them, and 6% more for one (w1 8x8, w2 576x1536, 1088 tokens). dX is bit-identical and the error of dW2 against fp64 is the same. Since version 0.4.3 the stored choices use `lokr_fused` for those 21 sizes. Forward plus backward of one adapter layer then takes 10% to 36% less time at 1088 tokens and 29% to 59% less at 4160 tokens than with the choices stored before.
+
+## Versions behind the training tables
+
+The step times in the README and on the model pages come from several versions.
+
+- **Stock operations** were measured on 2026-12-26 and **With the kernels** on 2026-12-27 with version 0.4.0, including the [attention backward on rings](#attention-backward-on-rings). Nothing that the stock operations use changed in between.
+- **Real training**: MOSS-Image LoRA and Krea 2 LoKr factor 8 are from version 0.4.0, the others from version 0.6.0 (2026-12-31). We trained the four settings of version 0.4.0 again with version 0.6.0, and over the same steps the step time changed by less than 1%.
+- The [multicasts](architecture.md#multicasts) were fixed after the measurements with one image. We measured six of the settings again, and their step times changed by less than 1%.
+- Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again. Version 0.4.3 changes one of them: a step of Krea 2 with LoKr factor 8 at 1024 takes about 15 ms less than in the table (44 steps with one image, old and new in turns).
+- Version 0.5.0 was compared with 0.4.3 in 20 steps at 1024x1024, both with the rings. MOSS-Image LoRA and Krea 2 LoKr factor 8 gave bit-identical losses and weights. In Krea 2 LoRA the losses differ by up to 0.2%, because one sum is now rounded once instead of twice. We did not measure the step times of the table again. That version also replaced the Python kernels `retile`, `addcast`, `rotate`, `situ` and `norm_rotate` with C++, which gives the same bits.
+- Version 0.6.0 gives bit-identical losses to 0.5.0 in the first 20 steps of three trainings at 1024x1024 (MOSS-Image LoRA, Krea 2 LoRA and LoKr factor 8). At 512x512 every loss equals that of 0.4.0: Krea 2 LoKr factor 8 over 1,250 steps and MOSS-Image LoRA over 2,500 steps.
 
 ## Clock and power
 
