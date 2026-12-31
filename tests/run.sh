@@ -11,7 +11,7 @@ if [ "$1" = cpu ]; then
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
 plain=(runner layers queue blocks); [ -d runs/replay ] && plain+=(replay) || echo "SKIP replay: record it on the card first, tests/cpp/record_calls.py runs/replay"
 if [ "$1" = cpp ]; then
-  tools/build_common.sh wheel > $L/build.log || { tail -5 $L/build.log; exit 1; }  # once, before the tests that link it
+  tools/build_common.sh ${P150A_TT_METAL:-wheel} > $L/build.log || { tail -5 $L/build.log; exit 1; }  # once, before the tests that link it
   go() { local n=$1; shift; "$@" > $L/$n.log 2>&1 & p[${#p[@]}]="$! $n"; }
   go plan tests/cpp/run.sh host plan; CXXFLAGS=-O0 go plan_unoptimised tests/cpp/run.sh host plan; go consumer_sim tests/cpp/consumer/run.sh sim; for t in ${plain[@]}; do go ${t}_sim tests/cpp/run.sh sim $t; done
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi

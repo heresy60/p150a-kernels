@@ -141,7 +141,7 @@ tests/run.sh cpu                               # no card needed, less than a min
 tests/run.sh cpp                               # the C++ library on Tenstorrent's simulator, no card needed
 tests/run.sh card                              # on the card, a few minutes
 ```
-`tests/run.sh` needs the Python with `kohakutt`. Every test has a time limit, 10 minutes on the simulator and 1 to 5 minutes on the card, so a call that does not end cannot hold up the rest. `$P150A_PYTHON -m p150a_kernels selftest --mode strict` quickly checks the matrix multiplications and the LoRA and LoKr kernels on the card, and `bench --compare reference,strict --repeats 3` times the same small cases. A kernel can be slower than the stock operations there, as `lora_up_bwd` is. The times at real layer sizes are in [docs/results.md](docs/results.md).
+`tests/run.sh` needs the Python with `kohakutt`. `cpp` also runs without it if `P150A_TT_METAL` names the folder that `tools/fetch_tt_metal.sh` prints. GitHub runs `cpu` and `cpp` after every push (`.github/workflows/tests.yml`). Every test has a time limit, 10 minutes on the simulator and 1 to 5 minutes on the card, so a call that does not end cannot hold up the rest. `$P150A_PYTHON -m p150a_kernels selftest --mode strict` quickly checks the matrix multiplications and the LoRA and LoKr kernels on the card, and `bench --compare reference,strict --repeats 3` times the same small cases. A kernel can be slower than the stock operations there, as `lora_up_bwd` is. The times at real layer sizes are in [docs/results.md](docs/results.md).
 
 ## Kernels
 

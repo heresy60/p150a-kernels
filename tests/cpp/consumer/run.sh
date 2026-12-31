@@ -7,6 +7,6 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cp tests/cpp/consumer/main.cpp "$T/"; t
 OPT="-isystem $M/usr/include -isystem $DEPS/json/include -DFMT_HEADER_ONLY=1 -DSPDLOG_FMT_EXTERNAL"; [ $M = wheel ] && OPT="${INC//-I$ROOT\/cpp\/include/} $DEF"
 cd "$T"; nice g++ -std=c++20 -O1 -Wall -Ip150a/include $OPT main.cpp -o consumer -Lp150a/lib -lp150a_kernels $LIB/_ttnncpp.so $LIB/libtt_metal.so $LIB/libtt_stl.so -Wl,-rpath,'$ORIGIN/p150a/lib':$LIB -Wl,--allow-shlib-undefined
 echo "built outside the repository, against $LIB"; cd $ROOT
-case $WHERE in build) exit 0;; sim) . tests/ttsim/env.sh;; card) . tests/cpp/card_env.sh; fuser /dev/tenstorrent/* > /dev/null 2>&1 && { echo "the card is in use"; exit 1; };; *) echo "sim, card or build"; exit 2;; esac
+case $WHERE in build) exit 0;; sim) . tests/ttsim/env.sh;; card) . tests/cpp/card_env.sh; card_free || exit 1;; *) echo "sim, card or build"; exit 2;; esac
 words="_ktt_native torch libpython $ROOT"; [ $M = wheel ] || words="$words kohaku ktt python"  # the TT-NN of the wheel lies in a folder of Python
 cd "$T"; timeout -s TERM 100 ./consumer $words

@@ -12,7 +12,7 @@ for t in "$@"; do b=$O/tests/$t
   if [ ! -e $b ] || [ -n "$(find tests/cpp/$t.cpp tests/cpp/*.hpp cpp/include -newer $b)" ]; then
     nice g++ -std=c++20 ${CXXFLAGS:--O1} -Wall $INC $DEF tests/cpp/$t.cpp -o $b $O/libp150a_kernels.so $LIB/_ttnncpp.so $LIB/libtt_metal.so $LIB/libtt_stl.so -Wl,-rpath,$O:$LIB -Wl,--allow-shlib-undefined; fi
   if [ $WHERE != card ]; then timeout -s TERM ${LIMIT:-600} $b || { E=$?; echo "$t exit $E"; exit $E; }; continue; fi
-  fuser /dev/tenstorrent/* > /dev/null 2>&1 && { echo "the card is in use"; exit 1; }
+  card_free || exit 1
   timeout -s TERM ${LIMIT:-300} $b > $O/tests/$t.log 2>&1 & P=$!
   while kill -0 $P 2> /dev/null; do
     if grep -qE 'TT_FATAL|is hung|board should be reset' $O/tests/$t.log; then echo "fatal error, stopping"; kill -TERM $P; break; fi; sleep 0.2; done

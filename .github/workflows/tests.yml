@@ -1,0 +1,57 @@
+# Every test that needs no card. The simulator cannot run the attention rings, so attention is only checked on a card (tests/run.sh card).
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python with Kohaku-TT, no device
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/p150a_kernels/deps
+          key: headers-${{ hashFiles('tools/fetch_headers.sh') }}
+      - run: pip install torch==2.15.* --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install kohakutt==0.1.0
+      # The compiler for device kernels. kohakutt does not start without it, and in 0.1.0 neither does `ktt sfpi`, which should fetch it
+      - run: python -c "from kohakutt_native import sfpi; print(sfpi.fetch())"
+      - run: tools/fetch_headers.sh
+      - run: tools/build.sh
+      - run: tests/run.sh cpu logs
+      - if: failure()
+        run: tail -n 40 logs/*.log
+
+  cpp:
+    name: C++ with TT-NN alone, simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/p150a_kernels/deps
+            ~/.cache/p150a_kernels/tt-metal-v0.81.1/deb
+          key: tt-metal-${{ hashFiles('tools/fetch_headers.sh', 'tools/fetch_tt_metal.sh') }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopenmpi3t64 libhwloc15 libnuma1
+      - run: tools/fetch_headers.sh
+      - run: |
+          TT=$(tools/fetch_tt_metal.sh)
+          echo "P150A_TT_METAL=$TT" >> "$GITHUB_ENV"
+      - run: tests/run.sh cpp logs
+      - if: failure()
+        run: tail -n 40 logs/*.log
