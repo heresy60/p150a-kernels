@@ -142,6 +142,7 @@ The step times in the README and on the model pages come from several versions.
 - Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again. Version 0.4.3 changes one of them: a step of Krea 2 with LoKr factor 8 at 1024 takes about 15 ms less than in the table (44 steps with one image, old and new in turns).
 - Version 0.5.0 was compared with 0.4.3 in 20 steps at 1024x1024, both with the rings. MOSS-Image LoRA and Krea 2 LoKr factor 8 gave bit-identical losses and weights. In Krea 2 LoRA the losses differ by up to 0.2%, because one sum is now rounded once instead of twice. We did not measure the step times of the table again. That version also replaced the Python kernels `retile`, `addcast`, `rotate`, `situ` and `norm_rotate` with C++, which gives the same bits.
 - Version 0.6.0 gives bit-identical losses to 0.5.0 in the first 20 steps of three trainings at 1024x1024 (MOSS-Image LoRA, Krea 2 LoRA and LoKr factor 8). At 512x512 every loss equals that of 0.4.0: Krea 2 LoKr factor 8 over 1,250 steps and MOSS-Image LoRA over 2,500 steps.
+- Version 0.6.1 gives bit-identical losses and weights to 0.6.0 in the first 14 steps of the same three trainings at 1024x1024. The programs that training runs are the same, so we did not measure the step times of the table again.
 
 ## Clock and power
 
