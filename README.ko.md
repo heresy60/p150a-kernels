@@ -141,7 +141,7 @@ tests/run.sh cpu                               # 카드 없이, 1분 안
 tests/run.sh cpp                               # C++ 라이브러리를 Tenstorrent의 시뮬레이터에서. 카드 없이
 tests/run.sh card                              # 카드, 몇 분
 ```
-`tests/run.sh`에는 `kohakutt`가 설치된 파이썬이 필요합니다. `$P150A_PYTHON -m p150a_kernels selftest --mode strict`는 카드에서 행렬곱을 확인하고, `bench --compare reference,strict --repeats 3`은 시간을 잽니다.
+`tests/run.sh`에는 `kohakutt`가 설치된 파이썬이 필요합니다. `$P150A_PYTHON -m p150a_kernels selftest --mode strict`는 카드에서 행렬곱과 LoRA, LoKr 커널을 빠르게 확인하고, `bench --compare reference,strict --repeats 3`은 같은 작은 크기로 시간을 잽니다. 이 크기에서는 `lora_up_bwd`처럼 기본 연산보다 느린 커널도 있습니다. 실제 층 크기의 시간은 [docs/results.ko.md](docs/results.ko.md)에 있습니다.
 
 ## 커널
 

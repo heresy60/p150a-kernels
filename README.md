@@ -141,7 +141,7 @@ tests/run.sh cpu                               # no card needed, less than a min
 tests/run.sh cpp                               # the C++ library on Tenstorrent's simulator, no card needed
 tests/run.sh card                              # on the card, a few minutes
 ```
-`tests/run.sh` needs the Python with `kohakutt`. `$P150A_PYTHON -m p150a_kernels selftest --mode strict` checks the matrix multiplications on the card, and `bench --compare reference,strict --repeats 3` times them.
+`tests/run.sh` needs the Python with `kohakutt`. `$P150A_PYTHON -m p150a_kernels selftest --mode strict` quickly checks the matrix multiplications and the LoRA and LoKr kernels on the card, and `bench --compare reference,strict --repeats 3` times the same small cases. A kernel can be slower than the stock operations there, as `lora_up_bwd` is. The times at real layer sizes are in [docs/results.md](docs/results.md).
 
 ## Kernels
 
