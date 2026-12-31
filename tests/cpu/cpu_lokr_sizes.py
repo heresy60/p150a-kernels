@@ -1,6 +1,7 @@
 """Rules of autograd/lokr_sizes.py without a card: which plan comes out for given bits, errors and times. python cpu_lokr_sizes.py"""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import types
@@ -315,5 +316,24 @@ for turned in (False, True):
     WHY[0] = "beyond max L1 size"
 with L.forced(near):
     check("a forced plan wins", L.plan(w1, w(256, 128), card(64)) is near)
+# the sizes that come with the package. A user's computer takes them without a look at the kernels, so a change of the kernels has to be noticed here
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools"))
+import ship_lokr_sizes as ship
+
+SHIPPED = f"{ship.ROOT}/python/p150a_kernels/configs/lokr/blackhole.json"
+data = ship.read(SHIPPED)
+check("the shipped sizes were confirmed with these kernels", data.get(ship.CHECKED) == ship.kernels(), "the LoKr kernels have changed. Confirm the sizes on the card: python tests/card/card_lokr_sizes.py shipped --stamp")
+ship.write(TMP + "/again.json", data)
+check("the file is written as it was read", open(TMP + "/again.json").read() == open(SHIPPED).read())
+real, ship.ROOT, now = ship.ROOT, TMP + "/copy", ship.kernels()
+for name in ("cpp/ops/lokr", "cpp/primitives"):
+    shutil.copytree(f"{real}/{name}", f"{ship.ROOT}/{name}")
+same = ship.kernels()
+for name in ("cpp/ops/lokr/kernels/fused_dm.cpp", "cpp/ops/lokr/lokr_fused.cpp", "cpp/primitives/kron.hpp"):
+    with open(f"{ship.ROOT}/{name}", "a") as f:
+        f.write("\n")
+    check(f"a change of {name} is noticed", same == now != ship.kernels())
+    shutil.copy(f"{real}/{name}", f"{ship.ROOT}/{name}")
+check("and the old source is the old name again", ship.kernels() == now)
 print("checks", n, "failed", len(bad), bad[:4])
 sys.exit(bool(bad))

@@ -71,5 +71,6 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 1. 새 칩에서 프로그램 하나가 쓸 수 있는 L1을 재서 `cpp/include/p150a/types.hpp`의 `budget_for`에 넣는다. 그 전에는 커널이 그 칩을 거절한다. 칩 이름, 격자, 코어 좌표는 장치에서 읽는다. 한도는 고정된 수다. 배치를 늘 이 값으로 세우므로 같은 모양은 언제나 같은 배치와 같은 값이 된다.
 2. `benchmarks/tune_gemm.py`, `tune_lokr.py`로 배치를 재서 `configs/hardware/<칩>/`에 둔다. 다음 빌드가 라이브러리에 넣는다. 기록이 없으면 자동 배치로 돈다. 값은 같고 느릴 수 있다.
 3. LoKr 크기는 새 카드에서 스스로 다시 확인한다(`autograd/lokr_sizes.py`). Krea 2 factor 8에 손으로 정한 규칙(`backends/kohakutt/stock.py`)은 확인했던 칩, Kohaku-TT, TT-Metal에서만 쓴다. 다른 곳에서는 이 크기도 다른 크기처럼 확인한다.
+   같은 카드에서 LoKr 커널을 고친 뒤에는 `configs/lokr/`의 크기를 다시 확인해야 한다. 빌드한 다음 `tests/card/card_lokr_sizes.py shipped --stamp`를 돌린다. 그전까지는 `tests/run.sh cpu`가 실패한다.
 4. LoKr 역전파를 묶은 프로그램의 배치에 순위를 매기는 상수(`cpp/ops/lokr/lokr_fused.cpp`)는 이 카드에서 맞춘 값이다. 속도에만 영향을 준다. 자동 배치가 여전히 가장 빠른지는 `benchmarks/sweep_fused.py`로 본다.
 5. `tests/card/card_elementwise.py`를 먼저 돌린다. 원소별 커널은 이 카드의 반올림에 맞춘 것이다.
