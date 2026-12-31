@@ -208,6 +208,9 @@ namespace {
     Answer slice_gram(const at::Tensor& g, const at::Tensor& z, int64_t p, int64_t q, int64_t r, c10::string_view fidelity, int64_t kb, int64_t whole, c10::string_view card) {
         return answer(card, {g, z}, [&] { return SliceGramRequest{info_of_copy(g), info_of_copy(z), number(p, "p"), number(q, "q"), number(r, "r"), {fidelity_of(fidelity), number(kb, "kb"), choice(whole, "layout")}}; });
     }
+    Answer diagonals(const at::Tensor& tiles, double scale, c10::string_view card) {
+        return answer(card, {tiles}, [&] { return DiagonalsRequest{info(tiles), static_cast<float>(scale)}; });
+    }
     Answer lokr_fused(
         const at::Tensor& g, const at::Tensor& x, const at::Tensor& w1, const at::Tensor& w, bool turned, std::optional<at::ScalarType> out, c10::string_view fidelity, int64_t rows, int64_t half, int64_t suppliers, c10::string_view card
     ) {
@@ -283,6 +286,7 @@ TORCH_LIBRARY(p150a, m) {
     kernel("mix(Tensor x, Tensor w1, bool flip, bool stacked, int[]? sizes, ScalarType dtype, str fidelity", &mix);
     kernel("token_gram(Tensor a, Tensor b, int m, int n, ScalarType dtype, str fidelity, int kb, int whole", &token_gram);
     kernel("slice_gram(Tensor g, Tensor z, int p, int q, int r, str fidelity, int kb, int whole", &slice_gram);
+    kernel("diagonals(Tensor tiles, float scale", &diagonals);
     kernel("lokr_fused(Tensor g, Tensor x, Tensor w1, Tensor w, bool turned, ScalarType? dtype, str fidelity, int rows, int half, int suppliers", &lokr_fused);
     kernel("precise_attention_bwd(Tensor g, Tensor q, Tensor k, Tensor v, Tensor? mask, float? scale, bool both, bool full, bool check, str fidelity, int[] sizes, int[] cores, int rounds", &precise_attention_bwd);
     kernel("ordinary_attention_bwd(Tensor g, Tensor q, Tensor k, Tensor v, Tensor out, Tensor lse, Tensor? mask, float? scale, str fidelity, int heads, int? tokens, int[] sizes, int[] cores, int rounds", &ordinary_attention_bwd);

@@ -114,4 +114,12 @@ namespace p150a {
     std::vector<ttnn::Tensor> lora_up_bwd(const ttnn::Tensor& g, const ttnn::Tensor& h, const Matrix& b, Fidelity fidelity, uint32_t block) {
         return run(*plan(LoraUpBwdRequest{info_of(g), info_of(h), {info_of(b.stored), b.turned}, fidelity, block}, card_of(g)), {g, h, b.stored});
     }
+    std::vector<ttnn::Tensor> lora_up_bwd_separate(const ttnn::Tensor& g, const ttnn::Tensor& h, const Matrix& b, Fidelity fidelity) {
+        const Shape gs = info_of(g).shape, hs = info_of(h).shape, bs = info_of(b.stored).shape;
+        // token_gram reads the last axis in pieces, so it would take an h of twice the rank
+        if (bs.size() != 2 || gs.size() < 2 || gs.size() != hs.size() || gs.back() != bs[b.turned ? 0 : 1] || hs.back() != bs[b.turned ? 1 : 0] || !std::equal(gs.begin(), gs.end() - 1, hs.begin())) {
+            bad_call("lora_up_bwd_separate: shapes do not match: g " + shape_text(gs) + ", h " + shape_text(hs) + ", B stored as " + shape_text(bs));
+        }
+        return {tile_map_gemm({g}, {b.stored, !b.turned}, {fidelity, Format::fp32}), token_gram(h, g, hs.back(), gs.back(), {Fidelity::HiFi4})};
+    }
 }  // namespace p150a

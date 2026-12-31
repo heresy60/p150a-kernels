@@ -36,6 +36,12 @@ def slice_gram(g, z, *, p, q, r, fidelity=None, kb=0, layout=-1):
     return core.call("slice_gram", g, z, p, q, r, core.fidelity(fidelity), kb, layout)[0]
 
 
+def diagonals(tiles, scale=1.0):
+    """[P*32, Q*32] fp32 -> [P, Q]: the sum of the diagonal of every tile, times scale. With the result of slice_gram this is the gradient of w1.
+    The sum runs from the top in fp32. autograd/lokr.py does the same with stock products, whose last digits differ."""
+    return core.call("diagonals", tiles, scale)[0]
+
+
 def fused_backward(g, x, w1, w2t, *, fidelity=None, group_rows=0, half=0, suppliers=-1, dx_dtype=None):
     """lokr_fused. Computes (dX = U w2, dW2) in one program without writing U = kron(w1, I32)^T stack(g) to DRAM. dW2 keeps the operand order of the stock version:
     U^T X if w2 is stored as [R, S], X^T U if it is stored transposed. The returned shape is always [S, R].

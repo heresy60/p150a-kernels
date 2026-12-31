@@ -19,8 +19,8 @@ The names are the functions of `cpp/include/p150a/run.hpp`. `requests.hpp` descr
 | **Linear, W frozen.** `y = x W^T`, x `[.., M, K]`, W `[N, K]`: `tile_map_gemm({x}, {W, true})` gives `[.., M, N]` | dx `[.., M, K]` = `tile_map_gemm({d}, {W})` | W |
 | **LoRA down.** `h = x A^T`, A fp32 `[R, K]`: `tile_map_gemm({x}, {A, true})` with `out` fp32 gives `[.., M, R]` | adapter part of dx = `tile_map_gemm({dh}, {A})`. dA `[R, K]` = `token_gram(dh, x, R, K)` | x, A |
 | **LoRA up with the base product.** `y = x W^T + h B^T`, B fp32 `[N, R]`: `sum_gemm({{x, {W, true}, bf16}, {h, {B, true}, fp32}})` with `out` bf16 | `lora_up_bwd(d, h, {B, true})` gives dh `[.., T, R]` and dB `[N, R]`, fp32. All of dx in one program: `sum_gemm({{d, {W}}, {dh, {A}, bf16}})` | h, A, B, W |
-| **LoKr, S ≥ R.** `mm_mix(x, w, w1, Q, sizes)` with `save_z` gives y `[.., T, P * R]` and Z `[T/32, Q * 32, R]`. The base output can be passed as `addend` | dx and dw2: `lokr_fused(d, x, w1, w)`. dw1: `slice_gram(d, Z, P, Q, R)`, see below | x, w1, w2, Z |
-| **LoKr, S < R.** Z `[T/32, P * 32, S]` = `mix(x, w1)` with the slices `flat`, then y = `mm_mix(Z, w, none, P, sizes)` | dx and V `[T/32, P * 32, S]`: `mm_mix(d, w', w1, P, shape of x)` with `flip` and `save_z`. dw1: `slice_gram(V, x, P, Q, S)`. dw2 `[R, S]`: `token_gram(d, Z, R, S)` | x, w1, w2, Z |
+| **LoKr, S ≥ R.** `mm_mix(x, w, w1, Q, sizes)` with `save_z` gives y `[.., T, P * R]` and Z `[T/32, Q * 32, R]`. The base output can be passed as `addend` | dx and dw2: `lokr_fused(d, x, w1, w)`. dw1: `diagonals(slice_gram(d, Z, P, Q, R), scale)`, see below | x, w1, w2, Z |
+| **LoKr, S < R.** Z `[T/32, P * 32, S]` = `mix(x, w1)` with the slices `flat`, then y = `mm_mix(Z, w, none, P, sizes)` | dx and V `[T/32, P * 32, S]`: `mm_mix(d, w', w1, P, shape of x)` with `flip` and `save_z`. dw1: `diagonals(slice_gram(V, x, P, Q, S), scale)`. dw2 `[R, S]`: `token_gram(d, Z, R, S)` | x, w1, w2, Z |
 
 LoKr is `y = x kron(w1, w2)^T` with x `[.., T, Q * S]`, w1 fp32 `[P, Q]` and w2 fp32 `[R, S]`. `w` is w2 transposed: `{w2, true}` for a w2 stored as `[R, S]`. `w'` is the other direction, `{w2}`.
 
@@ -28,7 +28,7 @@ LoKr is `y = x kron(w1, w2)^T` with x `[.., T, Q * S]`, w1 fp32 `[P, Q]` and w2 
 |---|---|---|
 | Linear | K a multiple of 32 | N a multiple of 32, because N is the K of that product |
 | LoRA down | K a multiple of 32 | R, K and the rows a multiple of 32 |
-| LoRA up | K and R a multiple of 32. All weights of a sum are stored in the same direction | N and the rows a multiple of 32, R from 1 to 256. Larger ranks take two calls: `tile_map_gemm({d}, {B})` for dh, and `token_gram(h, d, R, N)` in HiFi4 for dB, which comes back as `[R, N]` |
+| LoRA up | K and R a multiple of 32. All weights of a sum are stored in the same direction | N and the rows a multiple of 32, R from 1 to 256. Larger ranks, multiples of 32, take `lora_up_bwd_separate`: two programs, and dB always comes back as `[R, N]` |
 | LoKr | S, R and the rows a multiple of 32, P and Q up to 16 | the same |
 
 A size can work in the forward and not in the backward. `[64, 64] x [64, 33]` is one: in its backward 33 would be K.
@@ -81,8 +81,8 @@ All tensors are bf16 unless the table says otherwise. A vector is `(1, .., 1, C)
 
 ## Rules
 
-- **dw1 of LoKr.** `slice_gram` returns `[P * 32, Q * 32]`. dw1`[p, q]` is the sum of the diagonal of tile (p, q).
-- **Adapter scale** (alpha / rank). Multiply one weight with it, B or w1, before you pass it to the kernel, and do it nowhere else. The kernel then returns the gradient for the scaled weight. Multiply that one once more to get the gradient of the weight itself. dh, dA, dw2 and dx already contain the scale. PyTorch does this by itself, C++ does not. The scale is computed from the real rank: alpha / 17 for rank 17, also after it was filled up to 32.
+- **dw1 of LoKr.** `slice_gram` returns `[P * 32, Q * 32]`. dw1`[p, q]` is the sum of the diagonal of tile (p, q), and `diagonals` computes it. Its last digits are not those of PyTorch, where stock matrix products add the diagonal.
+- **Adapter scale** (alpha / rank). Multiply one weight with it, B or w1, before you pass it to the kernel, and do it nowhere else. The kernel then returns the gradient for the scaled weight. Multiply that one once more to get the gradient of the weight itself: `diagonals` does it for w1 if you give it the scale, for B it is `ttnn::multiply(dB, scale)`. dh, dA, dw2 and dx already contain the scale. PyTorch does this by itself, C++ does not. The scale is computed from the real rank: alpha / 17 for rank 17, also after it was filled up to 32.
 - **Ranks that are not a multiple of 32.** Fill A and B up with zeros to the next multiple, and cut the gradients back. Write the zeros: the hidden part of a tile can hold anything. `lora_up_bwd` takes every rank up to 256 as it is.
 - **Direction.** dB and dw2 of `lokr_fused` come back in the direction in which the weight was passed. `token_gram(a, b)` returns `a^T b`. Another direction adds in another order, so in HiFi2 the last digits differ. All weights of one `sum_gemm` or `multi_gemm` have to be stored in the same direction. With PyTorch's storage the forward of LoRA has all of them transposed and the backward none.
 - **Rounding.** To get the bits of a stock operation, round where it rounds. The base product of LoRA is rounded to bf16 before the adapter is added (`round` of a `Summand`). `norm_rotate` rounds between the norm and the rotation. The number of tiles that are added before a sum is rounded (`kb`) counts as well.

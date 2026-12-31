@@ -39,6 +39,7 @@ namespace p150a {
     std::shared_ptr<const Plan> plan(const MixRequest& request, const Card& card);
     std::shared_ptr<const Plan> plan(const TokenGramRequest& request, const Card& card);
     std::shared_ptr<const Plan> plan(const SliceGramRequest& request, const Card& card);
+    std::shared_ptr<const Plan> plan(const DiagonalsRequest& request, const Card& card);
     std::shared_ptr<const Plan> plan(const LokrFusedRequest& request, const Card& card);
     std::shared_ptr<const Plan> plan(const PreciseAttentionRequest& request, const Card& card);
     std::shared_ptr<const Plan> plan(const OrdinaryAttentionRequest& request, const Card& card);

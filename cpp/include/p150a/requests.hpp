@@ -188,12 +188,19 @@ namespace p150a {
         GramOptions options = {};
         auto operator<=>(const TokenGramRequest&) const = default;
     };
-    // The sum over the groups of stack(g) @ stack(z)^T, fp32 [P * 32, Q * 32]: what the gradient of w1 is made from. g [.., T, P * R] and z [.., T, Q * R], or stacked.
+    // The sum over the groups of stack(g) @ stack(z)^T, fp32 [P * 32, Q * 32]: what the gradient of w1 is made from, see DiagonalsRequest. g [.., T, P * R] and z [.., T, Q * R], or stacked.
     struct SliceGramRequest {
         TensorInfo g, z;
         uint32_t p, q, r;
         GramOptions options = {};
         auto operator<=>(const SliceGramRequest&) const = default;
+    };
+    // One number for every tile of an fp32 matrix [P * 32, Q * 32], with P and Q up to 32: the sum of its diagonal, times scale. fp32 [P, Q]. With the result of slice_gram this is the gradient of w1.
+    // scale: 1, or what w1 was multiplied with before the kernels got it. Then it is the gradient of w1 before that.
+    struct DiagonalsRequest {
+        TensorInfo tiles;
+        Real scale = 1;
+        auto operator<=>(const DiagonalsRequest&) const = default;
     };
     // Backward of LoKr in one program: U = kron(w1, I32)^T stack(G) stays in L1 and gives dX = U w2 and dw2 = X^T U. G [.., T, P * R], X [.., T, Q * S], w1 fp32 [P, Q] with sides up to 16.
     // w is w2 transposed, fp32 [S, R] with both multiples of 32. If it is stored as w2 [R, S], dw2 = U^T X is returned in the same way.
@@ -259,5 +266,5 @@ namespace p150a {
 
     using Request = std::variant<
         RetileRequest, AddCastRequest, RotateRequest, ElementwiseRequest, ScaleBwdRequest, SituRequest, NormRotateRequest, TileMapGemmRequest, SumGemmRequest, MultiGemmRequest, MmMixRequest,
-        LoraUpBwdRequest, MixRequest, TokenGramRequest, SliceGramRequest, LokrFusedRequest, PreciseAttentionRequest, OrdinaryAttentionRequest>;
+        LoraUpBwdRequest, MixRequest, TokenGramRequest, SliceGramRequest, DiagonalsRequest, LokrFusedRequest, PreciseAttentionRequest, OrdinaryAttentionRequest>;
 }  // namespace p150a

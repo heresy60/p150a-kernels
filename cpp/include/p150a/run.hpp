@@ -48,9 +48,14 @@ namespace p150a {
 
     // dH and dB, which is stored like B
     std::vector<ttnn::Tensor> lora_up_bwd(const ttnn::Tensor& g, const ttnn::Tensor& h, const Matrix& b, Fidelity fidelity, uint32_t block = 0);
+    // The same in two programs, for a rank above 256 or when lora_up_bwd does not fit in L1: dH, and dB always as [R, N], also if B is stored turned. R a multiple of 32.
+    // dB is computed in HiFi4 whatever the fidelity, which is that of dH: in HiFi2 this order of the operands has 1.4 times the error of lora_up_bwd.
+    std::vector<ttnn::Tensor> lora_up_bwd_separate(const ttnn::Tensor& g, const ttnn::Tensor& h, const Matrix& b, Fidelity fidelity);
     ttnn::Tensor mix(const ttnn::Tensor& x, const ttnn::Tensor& w1, Fidelity fidelity, SliceLayout slices, bool flip = false, const std::optional<Shape>& sizes = {}, Format out = Format::fp32);
     ttnn::Tensor token_gram(const ttnn::Tensor& a, const ttnn::Tensor& b, uint32_t m, uint32_t n, const GramOptions& options, Format out = Format::fp32);
     ttnn::Tensor slice_gram(const ttnn::Tensor& g, const ttnn::Tensor& z, uint32_t p, uint32_t q, uint32_t r, const GramOptions& options);
+    // The gradient of w1 from the result of slice_gram, see DiagonalsRequest
+    ttnn::Tensor diagonals(const ttnn::Tensor& tiles, float scale = 1);
     // dX and dw, which is stored like w
     std::vector<ttnn::Tensor> lokr_fused(
         const ttnn::Tensor& g, const ttnn::Tensor& x, const ttnn::Tensor& w1, const Matrix& w, Fidelity fidelity, std::optional<Format> out = {}, const LokrFusedLayout& layout = {}

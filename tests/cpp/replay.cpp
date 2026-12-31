@@ -39,6 +39,7 @@ namespace {
         {"token_gram_tokens_to_fp32", [](const Tensors& t) { return one(token_gram(t[0], t[1], 64, 32, {level})); }},
         {"token_gram_tokens_to_bf16", [](const Tensors& t) { return one(token_gram(t[0], t[1], 64, 32, {level}, bf)); }},
         {"slice_gram_slices", [](const Tensors& t) { return one(slice_gram(t[0], t[1], 2, 2, 32, {level})); }},
+        {"diagonals_scaled", [](const Tensors& t) { return one(diagonals(t[0], 0.3f)); }},
         {"lokr_fused_w2_as_S_R", [](const Tensors& t) { return lokr_fused(t[0], t[1], t[2], {t[3]}, level); }},
         {"lokr_fused_w2_as_R_S", [](const Tensors& t) { return lokr_fused(t[0], t[1], t[2], {t[3], true}, level); }},
         {"lora_up_bwd_rank_32", [](const Tensors& t) { return lora_up_bwd(t[0], t[1], {t[2]}, level); }},
@@ -177,7 +178,7 @@ int main(int argc, char** argv) {
         }
     }
     for (const auto& [op, k] : kernels) std::cout << op << ": " << k[0] << " calls, " << k[2] << " of " << k[1] << " values with other bits" << std::endl;
-    check(real ? "all 13 kernels ran" : "all kernels but attention ran", kernels.size() == (real ? 13 : 12), std::to_string(kernels.size()));
+    check(real ? "all 14 kernels ran" : "all kernels but attention ran", kernels.size() == (real ? 14 : 13), std::to_string(kernels.size()));
     check("every call of the table was recorded", folders.size() == calls.size(), std::to_string(folders.size()));
     alive.clear();
     device.reset();  // before the static objects of TT-Metal go away

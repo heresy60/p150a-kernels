@@ -19,8 +19,8 @@
 | **선형층, W 고정.** `y = x W^T`, x `[.., M, K]`, W `[N, K]`: `tile_map_gemm({x}, {W, true})`가 `[.., M, N]`을 줍니다 | dx `[.., M, K]` = `tile_map_gemm({d}, {W})` | W |
 | **LoRA 내려가기.** `h = x A^T`, A fp32 `[R, K]`: `out`을 fp32로 한 `tile_map_gemm({x}, {A, true})`가 `[.., M, R]`을 줍니다 | dx 가운데 어댑터의 몫 = `tile_map_gemm({dh}, {A})`. dA `[R, K]` = `token_gram(dh, x, R, K)` | x, A |
 | **LoRA 올라가기와 본체 곱.** `y = x W^T + h B^T`, B fp32 `[N, R]`: `out`을 bf16으로 한 `sum_gemm({{x, {W, true}, bf16}, {h, {B, true}, fp32}})` | `lora_up_bwd(d, h, {B, true})`가 dh `[.., T, R]`과 dB `[N, R]`을 fp32로 줍니다. dx 전체를 한 번에: `sum_gemm({{d, {W}}, {dh, {A}, bf16}})` | h, A, B, W |
-| **LoKr, S ≥ R.** `save_z`를 켠 `mm_mix(x, w, w1, Q, sizes)`가 y `[.., T, P * R]`과 Z `[T/32, Q * 32, R]`을 줍니다. 본체의 출력은 `addend`로 넘길 수 있습니다 | dx와 dw2: `lokr_fused(d, x, w1, w)`. dw1: `slice_gram(d, Z, P, Q, R)`, 아래 규칙 참고 | x, w1, w2, Z |
-| **LoKr, S < R.** Z `[T/32, P * 32, S]` = `mix(x, w1)`(조각은 `flat`), 그다음 y = `mm_mix(Z, w, 없음, P, sizes)` | dx와 V `[T/32, P * 32, S]`: `flip`과 `save_z`를 켠 `mm_mix(d, w', w1, P, x의 모양)`. dw1: `slice_gram(V, x, P, Q, S)`. dw2 `[R, S]`: `token_gram(d, Z, R, S)` | x, w1, w2, Z |
+| **LoKr, S ≥ R.** `save_z`를 켠 `mm_mix(x, w, w1, Q, sizes)`가 y `[.., T, P * R]`과 Z `[T/32, Q * 32, R]`을 줍니다. 본체의 출력은 `addend`로 넘길 수 있습니다 | dx와 dw2: `lokr_fused(d, x, w1, w)`. dw1: `diagonals(slice_gram(d, Z, P, Q, R), 배율)`, 아래 규칙 참고 | x, w1, w2, Z |
+| **LoKr, S < R.** Z `[T/32, P * 32, S]` = `mix(x, w1)`(조각은 `flat`), 그다음 y = `mm_mix(Z, w, 없음, P, sizes)` | dx와 V `[T/32, P * 32, S]`: `flip`과 `save_z`를 켠 `mm_mix(d, w', w1, P, x의 모양)`. dw1: `diagonals(slice_gram(V, x, P, Q, S), 배율)`. dw2 `[R, S]`: `token_gram(d, Z, R, S)` | x, w1, w2, Z |
 
 LoKr은 `y = x kron(w1, w2)^T`이고 x는 `[.., T, Q * S]`, w1은 fp32 `[P, Q]`, w2는 fp32 `[R, S]`입니다. `w`는 w2를 뒤집은 것입니다. w2가 `[R, S]`로 저장되어 있으면 `{w2, true}`입니다. `w'`는 반대 방향인 `{w2}`입니다.
 
@@ -28,7 +28,7 @@ LoKr은 `y = x kron(w1, w2)^T`이고 x는 `[.., T, Q * S]`, w1은 fp32 `[P, Q]`,
 |---|---|---|
 | 선형층 | K가 32의 배수 | N이 32의 배수. 역전파의 곱에서는 N이 K가 되기 때문입니다 |
 | LoRA 내려가기 | K가 32의 배수 | R, K, 행의 수가 32의 배수 |
-| LoRA 올라가기 | K와 R이 32의 배수. 한 합에 들어가는 가중치는 모두 같은 방향으로 저장되어 있어야 합니다 | N과 행의 수가 32의 배수, R은 1에서 256까지. 더 큰 랭크는 두 번에 나눕니다. dh는 `tile_map_gemm({d}, {B})`, dB는 HiFi4로 `token_gram(h, d, R, N)`이고 `[R, N]`으로 나옵니다 |
+| LoRA 올라가기 | K와 R이 32의 배수. 한 합에 들어가는 가중치는 모두 같은 방향으로 저장되어 있어야 합니다 | N과 행의 수가 32의 배수, R은 1에서 256까지. 더 큰 랭크는 32의 배수일 때 `lora_up_bwd_separate`로 계산합니다. 프로그램 두 개로 돌고, dB는 늘 `[R, N]`으로 나옵니다 |
 | LoKr | S, R, 행의 수가 32의 배수, P와 Q는 16까지 | 같음 |
 
 순전파는 되지만 역전파는 안 되는 크기가 있습니다. `[64, 64] x [64, 33]`이 그렇습니다. 역전파에서 33이 K가 됩니다.
@@ -81,8 +81,8 @@ L1에 들어가는 배치도 있어야 합니다. `plan()`이 카드 없이 알�
 
 ## 규칙
 
-- **LoKr의 dw1.** `slice_gram`은 `[P * 32, Q * 32]`를 줍니다. dw1`[p, q]`는 타일 (p, q)의 대각선을 더한 값입니다.
-- **어댑터의 배율**(alpha / 랭크). 가중치 하나(B나 w1)에 곱한 뒤 커널에 넘기고, 다른 곳에서는 곱하지 않습니다. 그러면 커널이 준 기울기는 곱한 뒤의 가중치에 대한 것입니다. 원래 가중치의 기울기를 얻으려면 그 기울기에 배율을 한 번 더 곱합니다. dh, dA, dw2, dx에는 배율이 이미 들어 있습니다. PyTorch는 이것을 알아서 하지만 C++는 하지 않습니다. 배율은 원래 랭크로 계산합니다. 랭크 17을 32로 채워도 alpha / 17입니다.
+- **LoKr의 dw1.** `slice_gram`은 `[P * 32, Q * 32]`를 줍니다. dw1`[p, q]`는 타일 (p, q)의 대각선을 더한 값이고, `diagonals`가 이것을 계산합니다. PyTorch에서는 기본 행렬곱이 대각선을 더하므로 끝자리가 다릅니다.
+- **어댑터의 배율**(alpha / 랭크). 가중치 하나(B나 w1)에 곱한 뒤 커널에 넘기고, 다른 곳에서는 곱하지 않습니다. 그러면 커널이 준 기울기는 곱한 뒤의 가중치에 대한 것입니다. 원래 가중치의 기울기를 얻으려면 그 기울기에 배율을 한 번 더 곱합니다. w1은 `diagonals`에 배율을 주면 되고, B는 `ttnn::multiply(dB, 배율)`입니다. dh, dA, dw2, dx에는 배율이 이미 들어 있습니다. PyTorch는 이것을 알아서 하지만 C++는 하지 않습니다. 배율은 원래 랭크로 계산합니다. 랭크 17을 32로 채워도 alpha / 17입니다.
 - **32의 배수가 아닌 랭크.** A와 B를 다음 배수까지 0으로 채우고 기울기를 다시 자릅니다. 0은 직접 써야 합니다. 타일의 가려진 부분에는 무엇이든 들어 있을 수 있습니다. `lora_up_bwd`는 256까지의 랭크를 채우지 않고도 받습니다.
 - **방향.** dB, `lokr_fused`의 dw2는 가중치를 넘긴 방향으로 나옵니다. `token_gram(a, b)`는 `a^T b`를 줍니다. 방향이 다르면 더하는 순서가 달라서 HiFi2에서는 끝자리가 달라집니다. `sum_gemm`이나 `multi_gemm` 하나에 들어가는 가중치는 모두 같은 방향으로 저장되어 있어야 합니다. PyTorch의 저장 방식이면 LoRA의 순전파는 모두 뒤집힌 것이고 역전파는 모두 그대로입니다.
 - **반올림.** 기본 연산과 비트까지 같으려면 반올림하는 자리도 같아야 합니다. LoRA의 본체 곱은 어댑터를 더하기 전에 bf16으로 줄입니다(`Summand`의 `round`). `norm_rotate`는 정규화와 회전 사이에서 줄입니다. 반올림하기 전에 몇 타일을 더하는지(`kb`)도 값에 영향을 줍니다.

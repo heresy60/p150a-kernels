@@ -72,8 +72,8 @@ Blackhole에는 NoC를 멈출 수 있는 문서화된 하드웨어 버그가 있
 - 그런 프로젝트는 `-std=c++20 -DFMT_HEADER_ONLY=1 -DSPDLOG_FMT_EXTERNAL`과 헤더 폴더 세 개로 컴파일합니다. 설치 폴더의 `include/`, 공식 배포본의 `usr/include`, 그리고 배포본에 들어 있지 않은 nlohmann/json(우분투의 `nlohmann-json3-dev`)입니다. 링크할 것은 `libp150a_kernels.so`, `_ttnncpp.so`, `libtt_metal.so`, `libtt_stl.so`입니다. 명령 전체는 `tests/cpp/consumer/run.sh`에 있습니다. 휠에는 헤더가 없습니다. 휠을 쓸 때는 같은 버전의 TT-Metal 헤더를 따로 구합니다. 여기서는 `tools/fetch_headers.sh`가 받습니다.
 - 호출은 세 단계입니다. 요청(`requests.hpp`)에 원하는 것을 적습니다. `plan()`이 그것을 검사하고 일을 나눕니다. 여기까지는 카드가 필요 없습니다. `run()`(`run.hpp`)이 출력을 만들고 `ttnn::generic_op`로 프로그램을 시작합니다.
 - 커널이 못 하는 요청은 `p150a::Unsupported`를 던집니다. 부른 쪽은 이것을 받아 다른 길로 갈 수 있습니다. 호출 자체가 틀렸으면 `p150a::BadCall`입니다.
-- 커널 13개가 모두 이렇게 돕니다. `run.hpp`에는 세 단계를 한 번에 하는 함수가 커널마다 있습니다. 어떤 호출이 어떤 기울기를 주는지는 [순전파와 역전파](forward-backward.ko.md)에 있습니다.
-- 파이썬 패키지도 같은 요청을 거칩니다. 그래서 검사, 배치, 값이 둘 다 같습니다. `tests/cpp/record_calls.py`가 13개 커널의 호출을 Kohaku-TT로 기록하고, `tests/cpp/replay.cpp`가 카드에서 `run.hpp`의 함수로 같은 비트를 얻습니다.
+- 커널 14개가 모두 이렇게 돕니다. `run.hpp`에는 세 단계를 한 번에 하는 함수가 커널마다 있습니다. 어떤 호출이 어떤 기울기를 주는지는 [순전파와 역전파](forward-backward.ko.md)에 있습니다.
+- 파이썬 패키지도 같은 요청을 거칩니다. 그래서 검사, 배치, 값이 둘 다 같습니다. `tests/cpp/record_calls.py`가 14개 커널의 호출을 Kohaku-TT로 기록하고, `tests/cpp/replay.cpp`가 카드에서 `run.hpp`의 함수로 같은 비트를 얻습니다.
 - `P150A_TUNED=0`은 여기서도 파이썬에서처럼 재 둔 배치를 끕니다. 라이브러리는 불러올 때 한 번만 봅니다.
 - `run()`은 다른 TT-NN 연산처럼 카드를 기다리지 않습니다. 시험한 조건은 카드 1장, 명령 대기열 1개, DRAM의 텐서(interleaved, 32x32 타일)입니다. 프로그램 캐시를 켜고 끈 경우, 50번의 호출이 대기열에서 기다리는 경우, 카드가 읽기 전에 입력을 놓은 경우, 카드를 닫았다가 다시 연 경우를 보았습니다.
 - `tests/run.sh cpp`는 이 시험을 카드 없이 Tenstorrent의 시뮬레이터 ttsim에서 돌립니다. 시뮬레이터는 어텐션 고리를 돌리지 못하므로 어텐션은 카드에서만 시험합니다(`tests/run.sh card`).

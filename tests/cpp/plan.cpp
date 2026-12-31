@@ -58,7 +58,7 @@ int main() {
         AddCastRequest{x, {{1, 64, 128}, fp}}, RotateRequest{x, {{64, 128}, fp}, {{64, 128}, fp}, {1, 64, 128}}, ElementwiseRequest{Elementwise::swiglu, {x, x}, {}}, ScaleBwdRequest{x, x, {{1, 1, 128}, bf}, true},
         SituRequest{x, {}}, NormRotateRequest{x, {{128}, bf}, {{64, 64}, fp}, {{64, 64}, fp}, {}}, TileMapGemmRequest{{x}, {w}, TileMap::concat, {}, {level}}, SumGemmRequest{{{x, {w}}, {x, {w}}}, false, {level}},
         MultiGemmRequest{x, {{w}, {{{128, 32}, bf}}}, {level}}, MmMixRequest{x, {w2}, w1, 2, {1, 64, 64}, false, true, {}, {level}}, LoraUpBwdRequest{g, {{1, 64, 17}, fp}, {{{17, 64}, fp}}, level}, MixRequest{x, w1, false, SliceLayout::flat, {}, fp, level},
-        TokenGramRequest{x, g, 64, 32, fp, {level}}, SliceGramRequest{g, g, 2, 2, 32, {level}}, LokrFusedRequest{g, x, w1, {w2}, {}, level}, PreciseAttentionRequest{{{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {{2, 96, 32}, fp}, {{2, 96, 32}, fp}},
+        TokenGramRequest{x, g, 64, 32, fp, {level}}, SliceGramRequest{g, g, 2, 2, 32, {level}}, DiagonalsRequest{{{64, 64}, fp}}, LokrFusedRequest{g, x, w1, {w2}, {}, level}, PreciseAttentionRequest{{{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {{2, 96, 32}, fp}, {{2, 96, 32}, fp}},
         OrdinaryAttentionRequest{{{4, 96, 32}, bf}, {{4, 96, 32}, bf}, {{2, 96, 32}, bf}, {{2, 96, 32}, bf}, {{4, 96, 32}, bf}, {{4, 96}, fp}, {}, {}, level}
     };
     const auto ask = [&](const Request& r) { return std::visit([&](const auto& v) { return plan(v, card); }, r); };
@@ -117,6 +117,11 @@ int main() {
         {"LoKr with an output of another size", MmMixRequest{x, {w2}, w1, 2, {1, 64, 96}, false, false, {}, {level}}, true, "tiles"},
         {"rank 257", LoraUpBwdRequest{g, {{1, 64, 257}, fp}, {{{257, 64}, fp}}, level}, false, "256"},
         {"B of another rank", LoraUpBwdRequest{g, {{1, 64, 17}, fp}, {{{16, 64}, fp}}, level}, true, "do not match"},
+        {"diagonals of bf16", DiagonalsRequest{{{64, 64}, bf}}, false, "fp32"},
+        {"diagonals of half a tile", DiagonalsRequest{{{64, 48}, fp}}, false, "diagonals"},
+        {"diagonals of two matrices", DiagonalsRequest{{{2, 64, 64}, fp}}, false, "one fp32 matrix"},
+        {"diagonals of 33 columns of tiles", DiagonalsRequest{{{64, 33 * 32}, fp}}, false, "1 to 32"},
+        {"diagonals of nothing", DiagonalsRequest{{{0, 64}, fp}}, false, "1 to 32"},
         {"64 tokens for a ring", PreciseAttentionRequest{{{4, 64, 32}, fp}, {{4, 64, 32}, fp}, {{4, 64, 32}, fp}, {{4, 64, 32}, fp}}, false, "65 tokens"},
         {"rings of different lengths", PreciseAttentionRequest{{{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {}, {}, true, true, false, Fidelity::HiFi4, {{{{0, 0}, {1, 0}, {1, 1}}, {{2, 0}, {3, 0}}}}}, true, "equally long"},
         {"a core in two rings", PreciseAttentionRequest{{{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {{4, 96, 32}, fp}, {}, {}, true, true, false, Fidelity::HiFi4, {{{{0, 0}, {1, 0}}, {{0, 0}, {3, 0}}}}}, true, "two places"},

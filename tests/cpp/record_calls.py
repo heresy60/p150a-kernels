@@ -1,4 +1,4 @@
-"""Writes down real calls of all 13 kernels as Kohaku-TT runs them: the program, inputs and outputs, bit for bit. replay.cpp makes the same calls without Kohaku-TT, torch and Python. It knows them by the name of their folder.
+"""Writes down real calls of all 14 kernels as Kohaku-TT runs them: the program, inputs and outputs, bit for bit. replay.cpp makes the same calls without Kohaku-TT, torch and Python. It knows them by the name of their folder.
 Uses the package PYTHONPATH points to, on the card.   record_calls.py FOLDER
 FOLDER/<number>_<kernel function>_<case>/call.txt: "program NAME"; "card CHIP COLUMNS ROWS BUDGET"; "in|out FORMAT RANK SHAPE FILE" for each tensor.
 Values are row-major and little-endian, 2 bytes for bf16 and 4 for fp32. A bfp8 tensor is written as the bf16 values the card reads from it, which hold them exactly."""
@@ -14,7 +14,7 @@ from kohakutt.block_float import block_float_
 import p150a_kernels as pk
 from p150a_kernels import addcast, core, lora as LO, lokr as L, rotate
 from p150a_kernels.backends import registry
-from p150a_kernels.ops import attention_ring as ring, elementwise as EL, norm as N
+from p150a_kernels.ops import attention_ring as ring, diagonals, elementwise as EL, norm as N
 from p150a_kernels.ops.retile import retile
 
 torch.set_grad_enabled(False)
@@ -78,7 +78,8 @@ case("plain", lambda: L.mix(x, w1))
 z = case("flip", lambda: L.mix(u, w1, flip=True))
 case("tokens to fp32", lambda: L.token_gram(x, u, m=64, n=32))
 case("tokens to bf16", lambda: L.token_gram(x, u, m=64, n=32, out_dtype=bf))
-case("slices", lambda: L.slice_gram(u, z, p=2, q=2, r=32))
+v = case("slices", lambda: L.slice_gram(u, z, p=2, q=2, r=32))
+case("scaled", lambda: diagonals(v, 0.3))
 case("w2 as S R", lambda: L.fused_backward(u, x, w1, w2))
 case("w2 as R S", lambda: L.fused_backward(u, x, w1, r(32, 64, dt=f32).t()))
 for title, rank, b in (("rank 32", 32, r(32, 128, dt=f32)), ("rank 17", 17, r(17, 128, dt=f32)), ("B stored turned", 32, r(128, 32, dt=f32).t())):
@@ -133,5 +134,5 @@ G, q, k, v = (r(96, 2, 64, k=1) for _ in range(4))
 turn = lambda m: m.cpu().transpose(0, 1)
 out, lse = forward(turn(q), turn(k), turn(v), torch.arange(96) < 90)
 case("heads side by side", lambda: ring.ordinary(G, q, k, v, turn(out).contiguous().to(dev), lse, fidelity="HiFi2", tokens=90))
-print(f"calls {done}, recorded kernels {len(seen)} / 13 {sorted(seen)}", flush=True)
-sys.exit(len(seen) != 13)
+print(f"calls {done}, recorded kernels {len(seen)} / 14 {sorted(seen)}", flush=True)
+sys.exit(len(seen) != 14)

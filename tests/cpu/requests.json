@@ -1185,6 +1185,20 @@
 "4 + g int32 + r=40": "ValueError",
 "4 + p=4 + layout=0": "ValueError"
 },
+"diagonals": {
+"0": "1 88783e9a | 1 5242c9bb | 1 1bab64a4",
+"0 + x[1]=40": "Unsupported",
+"0 + x[1]=1056": "Unsupported",
+"0 + two matrices": "Unsupported",
+"1": "1 f02d0ce3 | 1 4516699a | 1 9f2fb772",
+"1 + x[1]=40": "Unsupported",
+"2": "1 d5478e10 | 1 0f7d7931 | 1 4694d42e",
+"2 + x bfp8": "Unsupported",
+"2 + scale=0.0": "1 a2529a6e | 1 78686d4f | 1 3181c050",
+"3": "1 74c392e0 | 1 2e8c638b | 1 ae66316d",
+"4": "1 2e18d5e6 | 1 0774271b | 1 a97f748f",
+"4 + x bf16": "Unsupported"
+},
 "lokr_fused": {
 "0": "1 480bb630 | 1 0c3b0869 | 1 302b625e",
 "0 + x fp32": "1 dc3c90f8 | 1 980c2ea1 | 1 a41c4496",
