@@ -14,14 +14,15 @@ Design: [docs/architecture.md](docs/architecture.md). Which call computes which 
 
 ## Training step
 
-Median time of one training step on one p150a with 110 cores and batch 1, version 0.4.0. Settings differ between models, so compare only within a table.
+Median time of one training step on one p150a with 110 cores and batch 1. Settings differ between models, so compare only within a table.
 
-- **Stock operations** and **With the kernels**: one image. The stock operations were measured on 2026-12-26 and the kernels on 2026-12-27. Nothing that the stock operations use changed in between.
+- **Stock operations** and **With the kernels**: one image. The stock operations were measured on 2026-12-26 and the kernels on 2026-12-27 with version 0.4.0. Nothing that the stock operations use changed in between.
 - **With the kernels** includes the [attention backward on rings](docs/results.md#attention-backward-on-rings).
-- **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that we did not train with this version and setting.
+- **Real training**: median of a real training with the kernels, over all its images and captions, with a check of the gradients for `inf` in every step. "-" means that the training did not fit: Krea 2 LoKr factor 4 ran out of memory in step 4. MOSS-Image LoRA and Krea 2 LoKr factor 8 are from version 0.4.0, the others from version 0.6.0 (2026-12-31). We trained the four settings of version 0.4.0 again with version 0.6.0, and over the same steps the step time changed by less than 1%.
 - The multicasts were fixed after these measurements ([Limits](#limits)). We measured six of the settings again, and their step times changed by less than 1%.
 - Versions 0.4.1 and 0.4.2 keep the layouts that these trainings use, so we did not measure the steps again. Version 0.4.3 changes one of them: a step of Krea 2 with LoKr factor 8 at 1024 takes about 15 ms less than in the table (44 steps with one image, old and new in turns).
 - Version 0.5.0 was compared with 0.4.3 in 20 steps at 1024x1024, both with the rings. MOSS-Image LoRA and Krea 2 LoKr factor 8 gave bit-identical losses and weights. In Krea 2 LoRA the losses differ by up to 0.2%, because one sum is now rounded once instead of twice. We did not measure the step times of the table again.
+- Version 0.6.0 gives bit-identical losses to 0.5.0 in the first 20 steps of three trainings at 1024x1024 (MOSS-Image LoRA, Krea 2 LoRA and LoKr factor 8). At 512x512 every loss equals that of 0.4.0: Krea 2 LoKr factor 8 over 1,250 steps and MOSS-Image LoRA over 2,500 steps.
 - Pauses to cool the card are not counted. With the kernels the card lowers its clock: [clock and power](docs/results.md#clock-and-power).
 
 **Test environment**
@@ -41,15 +42,15 @@ A warm chip runs at a lower clock, so the same training can be faster with bette
 
 | Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | Real training |
 |---|---|---|---|---:|---:|---:|---:|
-| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.479 s | 1.41x | - |
-| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.998 s | 1.33x | - |
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.479 s | 1.41x | 3.443 s (200 steps) |
+| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.998 s | 1.33x | 1.015 s (500 steps) |
 | Krea 2 | LoKr | factor 8 | 1024x1024 | 7.309 s | 4.350 s | 1.68x | 4.298 s (500 steps) |
 | Krea 2 | LoKr | factor 8 | 512x512 | 2.043 s | 1.202 s | 1.70x | 1.219 s (1,750 steps) |
-| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.514 s | 2.10x | - |
-| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.280 s | 2.07x | - |
-| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.627 s \* | 1.42x | - |
+| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.514 s | 2.10x | 4.447 s (200 steps) |
+| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.280 s | 2.07x | 1.293 s (500 steps) |
+| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.613 s \* | 1.43x | - |
 
-\* Version 0.3.0, not measured again.
+\* Measured on 2026-12-31 with version 0.6.0.
 
 Other LoRA ranks, memory, accuracy, and why some attention blocks run in HiFi4: [docs/models/krea2.md](docs/models/krea2.md)
 
@@ -59,10 +60,10 @@ Other LoRA ranks, memory, accuracy, and why some attention blocks run in HiFi4: 
 |---|---|---|---|---:|---:|---:|---:|
 | MOSS-Image | LoRA | rank 32 | 1024x1024 | 6.247 s | 1.537 s | 4.07x | 1.572 s (500 steps) |
 | MOSS-Image | LoRA | rank 32 | 512x512 | 1.630 s | 0.361 s | 4.52x | 0.386 s (2,500 steps) |
-| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 1.942 s | 4.65x | - |
-| MOSS-Image | LoKr | factor 8 | 512x512 | 2.930 s | 0.463 s | 6.32x | - |
-| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.854 s | 6.22x | - |
-| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.446 s | 8.85x | - |
+| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 1.942 s | 4.65x | 1.964 s (200 steps) |
+| MOSS-Image | LoKr | factor 8 | 512x512 | 2.930 s | 0.463 s | 6.32x | 0.478 s (2,500 steps) |
+| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.854 s | 6.22x | 1.882 s (200 steps) |
+| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.446 s | 8.85x | 0.458 s (500 steps) |
 
 This includes less recomputation on the model side. What saved how much, other LoRA ranks, memory and accuracy: [docs/models/moss.md](docs/models/moss.md)
 
@@ -180,7 +181,7 @@ Inputs a kernel cannot handle are refused with `Unsupported` before anything rea
 | bf16 | 90 wrong of 7,025 | 0 of 74,380 |
 | fp32 | 3 wrong of 8,500 | 0 of 8,505 |
 
-A training run gave bit-identical losses and weights with and without the setting, at the same speed. We do not know the cause. Set the variable before `kohakutt` is imported, and check the loss for `inf` during training. `tests/run.sh card` sets it too. The card tests up to version 0.4.2 do not, so their `norm_rotate` can fail once in a while because the stock result it compares with is wrong. Run them with `KTT_NORM_DYNAMIC=0 tests/run.sh card`.
+A training run gave bit-identical losses and weights with and without the setting, at the same speed. It also changes generated pictures a little: without the setting, one Krea 2 picture drawn five times came out with other bits twice, and with it three times with the same bits. We do not know the cause. Set the variable before `kohakutt` is imported, and check the loss for `inf` during training. `tests/run.sh card` sets it too. The card tests up to version 0.4.2 do not, so their `norm_rotate` can fail once in a while because the stock result it compares with is wrong. Run them with `KTT_NORM_DYNAMIC=0 tests/run.sh card`.
 
 ## Limits
 - Verified on the p150a only. The core grid is read from the device, but the element-wise kernels reproduce the rounding of this card. Run the tests first on any other card.

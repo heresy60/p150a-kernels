@@ -2,7 +2,7 @@
 
 English | [한국어](moss.ko.md)
 
-As of 2026-12-28, version 0.4.0. MOSS-Image-Base, one p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA or LoKr with a full-size W2, on 246 layers in 41 blocks, base weights in bf16, 42 transformer blocks. Stock operations = the same model code with the stock operations and every block checkpointed.
+As of 2026-12-31, version 0.6.0. MOSS-Image-Base, one p150a, 110 cores, `kohakutt` 0.1.0, batch 1, LoRA or LoKr with a full-size W2, on 246 layers in 41 blocks, base weights in bf16, 42 transformer blocks. Stock operations = the same model code with the stock operations and every block checkpointed.
 
 ## Training step
 
@@ -10,13 +10,13 @@ As of 2026-12-28, version 0.4.0. MOSS-Image-Base, one p150a, 110 cores, `kohakut
 |---|---|---|---|---:|---:|---:|---:|
 | MOSS-Image | LoRA | rank 32 | 1024x1024 | 6.247 s | 1.537 s | 4.07x | 1.572 s (500 steps) |
 | MOSS-Image | LoRA | rank 32 | 512x512 | 1.630 s | 0.361 s | 4.52x | 0.386 s (2,500 steps) |
-| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 1.942 s | 4.65x | - |
-| MOSS-Image | LoKr | factor 8 | 512x512 | 2.930 s | 0.463 s | 6.32x | - |
-| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.854 s | 6.22x | - |
-| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.446 s | 8.85x | - |
+| MOSS-Image | LoKr | factor 8 | 1024x1024 | 9.035 s | 1.942 s | 4.65x | 1.964 s (200 steps) |
+| MOSS-Image | LoKr | factor 8 | 512x512 | 2.930 s | 0.463 s | 6.32x | 0.478 s (2,500 steps) |
+| MOSS-Image | LoKr | factor 16 | 1024x1024 | 11.528 s | 1.854 s | 6.22x | 1.882 s (200 steps) |
+| MOSS-Image | LoKr | factor 16 | 512x512 | 3.950 s | 0.446 s | 8.85x | 0.458 s (500 steps) |
 
 - **Stock operations** and **With the kernels**: one image, measured in turns within one run. Medians of 10 and 30 steps. Forward, backward, optimizer and reading the loss are included. Measured before the multicasts were fixed. With the fix, LoRA rank 32 and LoKr factor 8 at 1024x1024 changed by less than 1%.
-- **Real training**: 20 images, gradients checked for `inf` in every step. "-" means not trained with this version. LoKr was trained with version 0.3.0.
+- **Real training**: 20 images, gradients checked for `inf` in every step. LoRA is from version 0.4.0, LoKr from version 0.6.0 (2026-12-31).
 - With the kernels, `attention_backward` runs on rings. At 1024x1024, 40 other blocks also use `attention_ring.ordinary`. At 512x512 they do not, because it is 1 to 2 ms per step slower there.
 - `KTT_NORM_DYNAMIC=0` in all columns. LoKr with the stock operations = the fastest way we found with them, including the Python tile kernel `retile`.
 - With the kernels the card lowers its clock: [clock and power](../results.md#clock-and-power). With version 0.3.0, LoRA at 1024x1024 took 1.505 s in the first step at 1,350 MHz and 1.63 to 1.64 s once the chip was close to 80 °C and ran at about 1,200 MHz.
@@ -85,7 +85,7 @@ Peak during a step, one image with 64 text tokens. The card has 31.58 GiB.
 | MOSS-Image | LoKr | factor 16 | 1024x1024 | 18.81 GiB | 24.45 GiB | 7.13 GiB |
 | MOSS-Image | LoKr | factor 16 | 512x512 | 11.32 GiB | 18.24 GiB | 13.34 GiB |
 
-The longest caption of our training images has 70 tokens. With it LoRA peaked at 25.43 GiB at 1024x1024 and at 16.05 GiB at 512x512 in the real trainings. In another run over 26 images the peak at 1024x1024 was 25.64 GiB.
+The longest caption of our training images has 70 tokens. With it LoRA peaked at 25.43 GiB at 1024x1024 and at 16.05 GiB at 512x512 in the real trainings. In another run over 26 images the peak at 1024x1024 was 25.64 GiB. LoKr peaked at 25.35 GiB (factor 8, 1024x1024), 24.94 GiB (factor 16, 1024x1024) and 18.60 GiB (factor 16, 512x512).
 
 ## Accuracy
 

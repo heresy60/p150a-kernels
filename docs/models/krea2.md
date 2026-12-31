@@ -2,24 +2,24 @@
 
 English | [한국어](krea2.ko.md)
 
-As of 2026-12-28, version 0.4.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, bfp8 base weights, 28 transformer blocks. Stock operations = the same training script without the C++ kernels and without the functions that need no new device code. The Python tile kernels (`retile`, `addcast`, `rotate`) are on in both columns.
+As of 2026-12-31, version 0.6.0. One p150a, 110 cores, `kohakutt` 0.1.0, batch 1, bfp8 base weights, 28 transformer blocks. Stock operations = the same training script without the C++ kernels and without the functions that need no new device code. The Python tile kernels (`retile`, `addcast`, `rotate`) are on in both columns.
 
 ## Training step
 
 | Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | Speedup | Real training |
 |---|---|---|---|---:|---:|---:|---:|
-| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.479 s | 1.41x | - |
-| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.998 s | 1.33x | - |
+| Krea 2 | LoRA | rank 32 | 1024x1024 | 4.893 s | 3.479 s | 1.41x | 3.443 s (200 steps) |
+| Krea 2 | LoRA | rank 32 | 512x512 | 1.324 s | 0.998 s | 1.33x | 1.015 s (500 steps) |
 | Krea 2 | LoKr | factor 8 | 1024x1024 | 7.309 s | 4.350 s | 1.68x | 4.298 s (500 steps) |
 | Krea 2 | LoKr | factor 8 | 512x512 | 2.043 s | 1.202 s | 1.70x | 1.219 s (1,750 steps) |
-| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.514 s | 2.10x | - |
-| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.280 s | 2.07x | - |
-| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.627 s \* | 1.42x | - |
+| Krea 2 | LoKr | factor 16 | 1024x1024 | 9.478 s | 4.514 s | 2.10x | 4.447 s (200 steps) |
+| Krea 2 | LoKr | factor 16 | 512x512 | 2.651 s | 1.280 s | 2.07x | 1.293 s (500 steps) |
+| Krea 2 | LoKr | factor 4 | 512x512 | 2.307 s | 1.613 s \* | 1.43x | - |
 
-\* Version 0.3.0, not measured again.
+\* Measured on 2026-12-31 with version 0.6.0.
 
-- **Stock operations** and **With the kernels**: one image with 64 text tokens, two runs of each in turns. Medians of 10 and 30 steps, without the first 6 steps of every run. The stock operations are from 2026-12-26, the kernels from 2026-12-27, before the multicasts were fixed. With the fix, four of these settings (rank 32 and factor 8) changed by less than 1%.
-- **Real training**: 26 images, each caption padded only to its own multiple of 32 tokens, gradients checked for `inf` in every step. "-" means not trained with this version.
+- **Stock operations** and **With the kernels**: one image with 64 text tokens, two runs of each in turns. Medians of 10 and 30 steps, without the first 6 steps of every run. The stock operations are from 2026-12-26, the kernels from 2026-12-27 with version 0.4.0, before the multicasts were fixed. With the fix, four of these settings (rank 32 and factor 8) changed by less than 1%.
+- **Real training**: 26 images, each caption padded only to its own multiple of 32 tokens, gradients checked for `inf` in every step. "-" means that it did not fit: factor 4 ran out of memory in step 4. Factor 8 is from version 0.4.0, the others are from version 0.6.0 (2026-12-31).
 - With the kernels = all kernels that apply, the functions without new device code, the attention in HiFi4 as described [below](#attention-in-hifi4), `gated_add` with `way=1`, the time embedding and modulation values computed in HiFi4, and `attention_backward` on rings. `KTT_NORM_DYNAMIC=0` in all columns.
 - With the kernels of 0.3.0 the card ran at 1,140 to 1,340 MHz instead of 1,350 MHz, which cost part of the gain: [clock and power](../results.md#clock-and-power).
 - Factor 4 was run with every block checkpointed, and was not measured at 1024x1024.
@@ -54,14 +54,14 @@ Peak during a step. The card has 31.58 GiB.
 | Model | Method | Rank / factor | Resolution | Stock operations | With the kernels | With the kernels, longest caption | Free |
 |---|---|---|---|---:|---:|---:|---:|
 | Krea 2 | LoRA | rank 32 | 1024x1024 | 24.15 GiB | 23.31 GiB | 26.12 GiB | 5.46 GiB |
-| Krea 2 | LoRA | rank 32 | 512x512 | 20.72 GiB | 19.07 GiB | 20.43 GiB \* | 11.15 GiB |
+| Krea 2 | LoRA | rank 32 | 512x512 | 20.72 GiB | 19.07 GiB | 20.46 GiB | 10.86 GiB |
 | Krea 2 | LoKr | factor 8 | 1024x1024 | 26.05 GiB | 24.95 GiB | 27.57 GiB | 4.01 GiB |
 | Krea 2 | LoKr | factor 8 | 512x512 | 24.31 GiB | 22.10 GiB | 23.87 GiB | 7.71 GiB |
-| Krea 2 | LoKr | factor 16 | 1024x1024 | 24.13 GiB | 23.46 GiB | - | 8.12 GiB |
-| Krea 2 | LoKr | factor 16 | 512x512 | 22.95 GiB | 20.69 GiB | - | 10.89 GiB |
+| Krea 2 | LoKr | factor 16 | 1024x1024 | 24.13 GiB | 23.46 GiB | 26.26 GiB | 5.32 GiB |
+| Krea 2 | LoKr | factor 16 | 512x512 | 22.95 GiB | 20.69 GiB | 22.55 GiB | 8.63 GiB |
 | Krea 2 | LoKr | factor 4 | 512x512 | 30.01 GiB | 29.25 GiB | - | 2.33 GiB |
 
-The first two columns are the same image with 64 text tokens. The longest caption of our training images has 96. Free is counted from the highest value of the row. The LoRA value for the longest caption at 1024x1024 was measured on 2026-12-30, in one pass over 26 images. \* Version 0.3.0, not measured again.
+The first two columns are the same image with 64 text tokens. The longest caption of our training images has 96. Free is counted from the highest value of the row. The LoRA value for the longest caption at 1024x1024 was measured on 2026-12-30, in one pass over 26 images, the others in the step with the longest caption of a real training.
 
 ## Accuracy
 
