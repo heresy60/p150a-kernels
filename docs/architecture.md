@@ -31,6 +31,8 @@ A documented hardware bug of Blackhole can stop the NoC: a multicast that reserv
 - The pieces of a block and the signal that announces them are sent as one linked transfer, so the signal cannot arrive before the data.
 - In `lokr_fused` only the core in the bottom row of a group sends, so that no path leaves its group. The paths of the other kernels never crossed.
 
+The code of the first two is in one place, `cpp/primitives/noc.hpp`. `tests/run.sh cpu` fails if a kernel writes a multicast of its own.
+
 We could not tell which of the two caused the stops: each change on its own also ran 441,000 calls without one.
 
 **The stops.** Up to version 0.3.2 the card could stop responding during LoKr training (`device timeout in fetch queue wait`), and then needed a reset. We saw this three times in Krea 2 LoKr training at 512x512, in steps 19, 20 and 747. The third time we read the state of the cores: all of them were in `lokr_fused`, and three of its multicasts were stuck. So the bug above is the likely cause, but this is not proven. In a test that only repeats this backward, the old kernel stopped once in about 197,000 calls, and the fixed one ran 1,401,000 calls without a stop. As the old kernel stopped only once, there is still a chance of about 12% that this was luck (calculated).

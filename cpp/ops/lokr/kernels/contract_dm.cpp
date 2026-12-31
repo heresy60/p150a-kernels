@@ -5,11 +5,11 @@
 
 #include "api/dataflow/dataflow_api.h"
 #include "hostdevcommon/common_values.hpp"
+#include "noc.hpp"
+
+using p150a::word;
 
 namespace {
-    volatile tt_l1_ptr uint32_t* word(uint32_t a) {
-        return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(a);
-    }
     // Zero tiles of one block. Written word by word, the padding of the last row of cores took longer than its share of the product, so only the first one is written and the NoC copies it.
     // One object per block: the compute kernel frees the tiles afterwards. The caller waits with noc_async_read_barrier before it pushes the block.
     struct Zeros {
@@ -50,10 +50,9 @@ void kernel_main() {
     constexpr uint32_t cb = 0;
     const uint32_t tile = get_tile_size(cb), block = m_n * kb;
     const uint32_t ready = get_semaphore(0), valid = get_semaphore(1);
-    const uint32_t receivers = get_arg_val<uint32_t>(8);
 #ifdef SENDER
     const auto a = TensorAccessor(dram, a_addr, tile);
-    const uint32_t sx = get_arg_val<uint32_t>(4), sy = get_arg_val<uint32_t>(5), ex = get_arg_val<uint32_t>(6), ey = get_arg_val<uint32_t>(7);
+    const p150a::Receivers row{get_arg_val<uint32_t>(4), get_arg_val<uint32_t>(5), get_arg_val<uint32_t>(6), get_arg_val<uint32_t>(7), get_arg_val<uint32_t>(8)};
     *word(valid) = VALID;
 #else
     const uint32_t from_x = get_arg_val<uint32_t>(9), from_y = get_arg_val<uint32_t>(10);
@@ -75,18 +74,9 @@ void kernel_main() {
             }
         }
         noc_async_read_barrier();
-        if (receivers > 0) {
-            noc_semaphore_wait(word(ready), receivers);
-            noc_semaphore_set(word(ready), 0);
-            noc_async_write_barrier();  // the multicast before must have arrived everywhere (hardware bug, see lokr_fused.cpp)
-            noc_async_write_multicast(base, get_noc_multicast_addr(sx, sy, ex, ey, base), block * tile, receivers, true);  // linked: data and signal reserve the path once
-            noc_async_writes_flushed();
-            noc_semaphore_set_multicast(valid, get_noc_multicast_addr(sx, sy, ex, ey, valid), receivers);
-        }
+        p150a::send_block(row, base, block * tile, ready, valid);
 #else
-        noc_semaphore_set(word(valid), INVALID);
-        noc_semaphore_inc(get_noc_addr(from_x, from_y, ready), 1);
-        noc_semaphore_wait(word(valid), VALID);
+        p150a::receive_block(from_x, from_y, ready, valid);
 #endif
         cb_push_back(cb, block);
     }

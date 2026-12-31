@@ -8,13 +8,11 @@
 #include <stdint.h>
 
 #include "api/dataflow/dataflow_api.h"
-#include "kron.hpp"
 #include "hostdevcommon/common_values.hpp"
+#include "kron.hpp"
+#include "noc.hpp"
 
 namespace {
-    volatile tt_l1_ptr uint32_t* word(uint32_t addr) {
-        return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(addr);
-    }
     constexpr uint32_t kMaxSeg = 4, kMaxSplit = 8;
 }  // namespace
 
@@ -40,33 +38,22 @@ void kernel_main() {
         }
     }
     const uint32_t n0 = get_arg_val<uint32_t>(0);
-    const uint32_t sx = get_arg_val<uint32_t>(1), sy = get_arg_val<uint32_t>(2);
-    const uint32_t ex = get_arg_val<uint32_t>(3), ey = get_arg_val<uint32_t>(4);
-    const uint32_t receivers = get_arg_val<uint32_t>(5);
+    [[maybe_unused]] const p150a::Receivers column{get_arg_val<uint32_t>(1), get_arg_val<uint32_t>(2), get_arg_val<uint32_t>(3), get_arg_val<uint32_t>(4), get_arg_val<uint32_t>(5)};
     const uint32_t from_x = get_arg_val<uint32_t>(6), from_y = get_arg_val<uint32_t>(7);
     const uint32_t m0 = get_arg_val<uint32_t>(8), m_end = get_arg_val<uint32_t>(9), n_end = get_arg_val<uint32_t>(10);
     const uint32_t ready = get_semaphore(2), valid = get_semaphore(3);
     [[maybe_unused]] constexpr auto dram = TensorAccessorArgs<0>();
 
 #ifdef SENDER
-    *word(valid) = VALID;
+    *p150a::word(valid) = VALID;
 #endif
     // Sends the prepared block to the other cores of this column (sender), or receives it
     const auto share = [&]([[maybe_unused]] uint32_t base, [[maybe_unused]] uint32_t bytes) {
 #ifdef SENDER
         noc_async_read_barrier();
-        if (receivers > 0) {
-            noc_semaphore_wait(word(ready), receivers);
-            noc_semaphore_set(word(ready), 0);
-            noc_async_write_barrier();  // the multicast before must have arrived everywhere (hardware bug, see lokr_fused.cpp)
-            noc_async_write_multicast(base, get_noc_multicast_addr(sx, sy, ex, ey, base), bytes, receivers, true);  // linked: data and signal reserve the path once
-            noc_async_writes_flushed();
-            noc_semaphore_set_multicast(valid, get_noc_multicast_addr(sx, sy, ex, ey, valid), receivers);
-        }
+        p150a::send_block(column, base, bytes, ready, valid);
 #else
-        noc_semaphore_set(word(valid), INVALID);
-        noc_semaphore_inc(get_noc_addr(from_x, from_y, ready), 1);
-        noc_semaphore_wait(word(valid), VALID);
+        p150a::receive_block(from_x, from_y, ready, valid);
 #endif
     };
     if (mix_tiles > 0) {
@@ -133,7 +120,7 @@ void kernel_main() {
             cb_push_back(cb_base, rows * bn);
         }
     }
-    (void)nt, (void)sx, (void)sy, (void)ex, (void)ey, (void)receivers, (void)from_x, (void)from_y, (void)w_nk;
+    (void)nt, (void)from_x, (void)from_y, (void)w_nk;
     noc_async_write_barrier();
     noc_async_atomic_barrier();
 }

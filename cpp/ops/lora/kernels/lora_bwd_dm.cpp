@@ -3,12 +3,9 @@
 #include <stdint.h>
 
 #include "api/dataflow/dataflow_api.h"
+#include "noc.hpp"
 
-namespace {
-    volatile tt_l1_ptr uint32_t* word(uint32_t a) {
-        return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(a);
-    }
-}  // namespace
+using p150a::word;
 
 // Common: addresses of G H B dH dB, M N rt bm pm pn block-count, row members (columns) ch, column members (rows) cb, actual rows of cores, whether B is stored as [N, r].
 // Core: m0 n0 x y, row member coordinates, column member coordinates.

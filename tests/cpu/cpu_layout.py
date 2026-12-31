@@ -96,6 +96,9 @@ check("the search finds backend names in code and skips comments", backend_words
 files = {d: [f for f in glob.glob(f"{ROOT}/cpp/{d}/**/*", recursive=True) if os.path.isfile(f)] for d in COMMON}
 leak = [f"{os.path.relpath(f, ROOT)}:{n} {w}" for fs in files.values() for f in fs for n, w in backend_words(open(f).read())]
 check("the common C++ code (cpp/core, ops, include, primitives) names no backend", all(files.values()) and not leak, leak or files)
+# The order of data, signal and barrier in a multicast keeps the NoC from stopping (docs/architecture.md, "Multicasts"), so there is one copy of it
+alone = {what: sorted(os.path.relpath(f, ROOT) for f in glob.glob(ROOT + "/cpp/ops/*/kernels/*") + glob.glob(ROOT + "/cpp/primitives/*") if re.search(what, open(f).read())) for what in (r"noc_async_write_multicast\w*\(", r"noc_semaphore_set_multicast\w*\(", r"uint32_t\* word\(")}
+check("multicasts and word() are written in cpp/primitives/noc.hpp only", all(v == ["cpp/primitives/noc.hpp"] for v in alone.values()), alone)
 leak = [(os.path.basename(f), m) for f in glob.glob(PKG + "/reference/*.py") for l, m in imports(f) if l > 1 or l == 0 and m.split(".")[0] != "torch"]
 check("reference uses only torch", not leak, leak)
 source = {os.path.basename(f): hashlib.sha256(open(f, "rb").read()).hexdigest() for f in glob.glob(ROOT + "/cpp/ops/*/kernels/*") + glob.glob(ROOT + "/cpp/primitives/*")}

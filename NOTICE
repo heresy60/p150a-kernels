@@ -7,8 +7,8 @@ Product names are used only to say what the software runs on and what was measur
 
 Parts of the GEMM engine are adapted from Kohaku-TT 0.1.0 (https://github.com/KohakuBlueleaf/Kohaku-TT,
 Apache License 2.0), folder aten/matmul/ktt_gemm, and were modified: the plan rules in cpp/ops/gemm/gemm.cpp
-(from program.cpp), the multicast order in cpp/ops/gemm/kernels/gemm_a_writer.cpp and gemm_w_reader.cpp
-(from a_writer.cpp and w_reader.cpp) and the accumulation order in cpp/ops/gemm/kernels/gemm_compute.cpp
+(from program.cpp), the multicast order in cpp/primitives/noc.hpp, cpp/ops/gemm/kernels/gemm_a_writer.cpp and
+gemm_w_reader.cpp (from a_writer.cpp and w_reader.cpp) and the accumulation order in cpp/ops/gemm/kernels/gemm_compute.cpp
 (from compute.cpp). The original files and the LICENSE of Kohaku-TT have no copyright line.
 The device kernels in cpp/ops/tiles/kernels/, those in cpp/ops/norm/kernels/ and situ_*.cpp in
 cpp/ops/elementwise/kernels/ started as the C++ that the kernel DSL of Kohaku-TT 0.1.0 generated from programs of this

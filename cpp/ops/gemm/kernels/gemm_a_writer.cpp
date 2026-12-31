@@ -10,11 +10,9 @@
 
 #include "api/dataflow/dataflow_api.h"
 #include "hostdevcommon/common_values.hpp"
+#include "noc.hpp"
 
 namespace {
-    volatile tt_l1_ptr uint32_t* word(uint32_t addr) {
-        return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(addr);
-    }
     constexpr uint32_t kMaxSeg = 4, kMaxSrc = 8, kMaxSplit = 8;
     struct Seg {
         uint32_t map, kt, kb, nk, cb, nsrc, heads, tt, dt, table;
@@ -53,9 +51,7 @@ void kernel_main() {
     }
     const uint32_t m0 = get_arg_val<uint32_t>(0), n0 = get_arg_val<uint32_t>(1);
     const uint32_t m_end = get_arg_val<uint32_t>(2), n_end = get_arg_val<uint32_t>(3);
-    const uint32_t sx = get_arg_val<uint32_t>(4), sy = get_arg_val<uint32_t>(5);
-    const uint32_t ex = get_arg_val<uint32_t>(6), ey = get_arg_val<uint32_t>(7);
-    const uint32_t receivers = get_arg_val<uint32_t>(8);
+    [[maybe_unused]] const p150a::Receivers row{get_arg_val<uint32_t>(4), get_arg_val<uint32_t>(5), get_arg_val<uint32_t>(6), get_arg_val<uint32_t>(7), get_arg_val<uint32_t>(8)};
     const uint32_t from_x = get_arg_val<uint32_t>(9), from_y = get_arg_val<uint32_t>(10);
     const uint32_t ready = get_semaphore(0), valid = get_semaphore(1);
 
@@ -112,7 +108,7 @@ void kernel_main() {
     };
 
 #ifdef SENDER
-    *word(valid) = VALID;
+    *p150a::word(valid) = VALID;
 #endif
     bool pending = false;
     uint32_t pr = 0, pc = 0;
@@ -152,22 +148,9 @@ void kernel_main() {
                         }
                     }
                     noc_async_read_barrier();
-                    if (receivers > 0) {
-                        noc_semaphore_wait(word(ready), receivers);
-                        noc_semaphore_set(word(ready), 0);
-                        noc_async_write_barrier();  // the multicast before must have arrived everywhere (hardware bug, see lokr_fused.cpp)
-                        noc_async_write_multicast(
-                            base, get_noc_multicast_addr(sx, sy, ex, ey, base), block * tile, receivers, true
-                        );  // linked: data and signal reserve the path once
-                        noc_async_writes_flushed();
-                        noc_semaphore_set_multicast(
-                            valid, get_noc_multicast_addr(sx, sy, ex, ey, valid), receivers
-                        );
-                    }
+                    p150a::send_block(row, base, block * tile, ready, valid);
 #else
-                    noc_semaphore_set(word(valid), INVALID);
-                    noc_semaphore_inc(get_noc_addr(from_x, from_y, ready), 1);
-                    noc_semaphore_wait(word(valid), VALID);
+                    p150a::receive_block(from_x, from_y, ready, valid);
                     (void)tile;
 #endif
                     cb_push_back(g.cb, block);
@@ -183,7 +166,7 @@ void kernel_main() {
     if (pending) {
         write_block(pr, pc);
     }
-    (void)mt, (void)nt, (void)sx, (void)sy, (void)ex, (void)ey, (void)receivers, (void)from_x, (void)from_y;
+    (void)mt, (void)nt, (void)from_x, (void)from_y;
     noc_async_write_barrier();
     noc_async_atomic_barrier();
 }

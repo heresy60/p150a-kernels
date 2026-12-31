@@ -352,7 +352,7 @@ real, ship.ROOT, now = ship.ROOT, TMP + "/copy", ship.kernels()
 for name in ("cpp/ops/lokr", "cpp/primitives"):
     shutil.copytree(f"{real}/{name}", f"{ship.ROOT}/{name}")
 same = ship.kernels()
-for name in ("cpp/ops/lokr/kernels/fused_dm.cpp", "cpp/ops/lokr/lokr_fused.cpp", "cpp/primitives/kron.hpp"):
+for name in ("cpp/ops/lokr/kernels/fused_dm.cpp", "cpp/ops/lokr/lokr_fused.cpp", "cpp/primitives/kron.hpp", "cpp/primitives/noc.hpp"):
     with open(f"{ship.ROOT}/{name}", "a") as f:
         f.write("\n")
     check(f"a change of {name} is noticed", same == now != ship.kernels())

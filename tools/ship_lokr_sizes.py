@@ -12,7 +12,7 @@ CHECKED = "checked with kernels"
 
 def sources():
     """What decides the values of the LoKr kernels: their host code (layouts) and their device code."""
-    return sorted(os.path.join(d, f) for d, _, names in os.walk(f"{ROOT}/cpp/ops/lokr") for f in names) + [f"{ROOT}/cpp/primitives/kron.hpp"]
+    return sorted(os.path.join(d, f) for d, _, names in os.walk(f"{ROOT}/cpp/ops/lokr") for f in names) + [f"{ROOT}/cpp/primitives/{f}" for f in sorted(os.listdir(f"{ROOT}/cpp/primitives"))]
 
 
 def kernels():

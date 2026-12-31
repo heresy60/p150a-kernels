@@ -6,12 +6,9 @@
 #include "api/dataflow/dataflow_api.h"
 #include "hostdevcommon/common_values.hpp"
 #include "kron.hpp"
+#include "noc.hpp"
 
-namespace {
-    volatile tt_l1_ptr uint32_t* word(uint32_t a) {
-        return reinterpret_cast<volatile tt_l1_ptr uint32_t*>(a);
-    }
-}  // namespace
+using p150a::word;
 
 // Common: addresses of G X w1 w2 dX dB, P Q Rt St qh kb w sc, w2 stored transposed, group size n, first supplier, distance to the next one, number of suppliers, members (group count), c cr rounds, sh sw.
 // Core: own index, t0 t-count, n0, active, group index, rectangle count, per rectangle (4 + receiver count), n group coordinates, member coordinates.
@@ -164,11 +161,8 @@ void kernel_main() {
                     if (count == 0) {
                         continue;
                     }
-                    const uint32_t x0 = get_arg_val<uint32_t>(a), y0 = get_arg_val<uint32_t>(a + 1), x1 = get_arg_val<uint32_t>(a + 2), y1 = get_arg_val<uint32_t>(a + 3);
-                    noc_async_write_multicast(from, get_noc_multicast_addr(x0, y0, x1, y1, to), bytes, count, true);  // linked: data and signal reserve the path once
-                    noc_async_writes_flushed();  // The data leaves this core before the signal does. The source (CB and valid) stays untouched until the barrier below
-                    noc_semaphore_set_multicast(valid, get_noc_multicast_addr(x0, y0, x1, y1, valid), count);
-                    noc_async_write_barrier();  // a broadcast that is not linked to the one before may only start when that one has arrived everywhere, otherwise the NoC can hang
+                    p150a::multicast({get_arg_val<uint32_t>(a), get_arg_val<uint32_t>(a + 1), get_arg_val<uint32_t>(a + 2), get_arg_val<uint32_t>(a + 3), count}, from, to, bytes, valid);
+                    noc_async_write_barrier();  // before the next one starts, see noc.hpp
                 }
             }
             noc_async_write(from, get_noc_addr(to), bytes);  // multicast leaves out the sender, so this core's share is copied separately
