@@ -18,9 +18,13 @@ namespace p150a {
         constexpr Pattern patterns[] = {{2, 0, 1, 1}, {2, 0, 1, 0}, {3, 0, 2, 1}, {2, 0, 1, 0}, {3, 0, 2, 0}, {2, 1, 1, 0}, {1, 2, 1, 1}};
         static_assert(std::size(patterns) == elementwise_names.size());
         constexpr uint32_t depth = 4, cb_one = 3, cb_vector = 4, cb_out = 16, modulate = uint32_t(Elementwise::modulate);
+        // The reader adds a block to an input CB only when all of it fits, and elementwise_row_compute.cpp asks for up to row_group tiles at once. So the CB has to hold that many
+        // even when it lacks one tile of room for the next block. With depth * block alone a block of 1 gave 4 tiles, and both sides waited forever
+        constexpr uint32_t row_group = 7;
+        uint64_t input_tiles(bool row, uint32_t block) { return uint64_t{block} * std::max(depth, row ? 1 + ceil_div(row_group - 1, block) : depth); }
         // Way 0 calls the device functions of the stock operations one after another. Way 1 computes the same values in one SFPU function. Only gated_add differs there: way 1 rounds the sum once, to nearest even (elementwise_row_compute.cpp)
         struct Each {
-            uint32_t id, tiles, block, way, need, width, cores, base, extra, rows, columns, l1;  // need: one bit for each wanted output. width in tiles, 0 without vectors
+            uint32_t id, tiles, block, way, need, width, cores, base, extra, rows, columns, l1, held;  // need: one bit for each wanted output. width in tiles, 0 without vectors. held: tiles of an input CB
         };
         std::string text(const Each& e, const Card& card) {
             std::ostringstream o;
@@ -48,7 +52,7 @@ namespace p150a {
             ProgramDescriptor desc;
             Args common = {p.inputs, static_cast<uint32_t>(t.size()) - given, e.block, p.vectors, e.width, e.rows};
             for (const auto& x : t) common.push_back(x.buffer()->address());
-            for (uint32_t i = 0; i < p.inputs; ++i) add_cb(desc, all, i, depth * e.block, bf16);
+            for (uint32_t i = 0; i < p.inputs; ++i) add_cb(desc, all, i, e.held, bf16);
             add_cb(desc, all, cb_one, 1, bf16);
             for (uint32_t i = 0; i < p.vectors; ++i) add_cb(desc, all, cb_vector + i, e.columns, bf16);
             for (uint32_t i = 0; i < p.outputs; ++i) {
@@ -91,9 +95,10 @@ namespace p150a {
                     e.columns = std::max(e.columns, (at + n - 1) / e.rows - at / e.rows + 1), at += n;
                 }
             }
-            const uint64_t l1 = ((p.inputs + p.outputs) * depth * uint64_t{e.block} + 1 + uint64_t{p.vectors} * e.columns) * 2048;
+            const uint64_t held = input_tiles(p.vectors, e.block);
+            const uint64_t l1 = (p.inputs * held + p.outputs * depth * uint64_t{e.block} + 1 + uint64_t{p.vectors} * e.columns) * 2048;
             if (l1 > card.budget) unsupported(name + ": no plan fits in L1");
-            e.l1 = static_cast<uint32_t>(l1);
+            e.l1 = static_cast<uint32_t>(l1), e.held = static_cast<uint32_t>(held);
             return planned(card, "elementwise", {e.id, e.tiles, r.block, e.way, e.need, e.width}, text(e, card), inputs, std::vector<TensorInfo>(std::popcount(e.need), r.inputs[0]),
                 [e, gx = card.columns](const std::vector<ttnn::Tensor>& t) { return build(e, gx, t); });
         }

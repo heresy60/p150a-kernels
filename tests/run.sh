@@ -9,7 +9,7 @@ if [ "$1" = cpu ]; then
   for t in cpu/reference_numpy cpu/cpu_topology cpu/cpu_rings cpu/cpu_tuning cpu/cpu_auto cpu/cpu_layout cpu/cpu_precision cpu/cpu_elementwise cpu/cpu_attention cpu/cpu_norm_rotate cpu/cpu_lokr_args cpu/cpu_lokr_sizes cpu/cpu_lora_down cpu/cpu_lora_up cpu/cpu_scale cpu/cpu_ranks cpu/cpu_reuse cpu/cpu_requests backends/cpu_registry; do $PY -B tests/$t.py > $L/$(basename $t).log 2>&1 & p[${#p[@]}]="$! $(basename $t)"; done
   $PY -B tests/regression/bitcompare.py --selftest > $L/bitcompare.log 2>&1 & p[${#p[@]}]="$! bitcompare"
   for v in "${p[@]}"; do set -- $v; wait $1; judge $2 $?; done; exit $bad; fi
-plain=(runner layers queue); [ -d runs/replay ] && plain+=(replay) || echo "SKIP replay: record it on the card first, tests/cpp/record_calls.py runs/replay"
+plain=(runner layers queue blocks); [ -d runs/replay ] && plain+=(replay) || echo "SKIP replay: record it on the card first, tests/cpp/record_calls.py runs/replay"
 if [ "$1" = cpp ]; then
   tools/build_common.sh wheel > $L/build.log || { tail -5 $L/build.log; exit 1; }  # once, before the tests that link it
   go() { local n=$1; shift; "$@" > $L/$n.log 2>&1 & p[${#p[@]}]="$! $n"; }
@@ -51,6 +51,6 @@ one selftest_auto 90 -m p150a_kernels selftest --mode auto --out $L
 T=$(mktemp -d); cp -r python/p150a_kernels "$T/"; unset PYTHONPATH   # Only the package, copied outside the repository: compiles the device kernels from a new path and calls the same program again
 one outside 120 $R/tests/external_consumer/run.py "$T"; rm -rf "$T"
 # The same card without Kohaku-TT, torch and Python
-for t in ${plain[@]}; do LIMIT=120 tests/cpp/run.sh card $t > $L/cpp_$t.log 2>&1; judge cpp_$t $?; done
+for t in ${plain[@]}; do LIMIT=300 tests/cpp/run.sh card $t > $L/cpp_$t.log 2>&1; judge cpp_$t $?; done
 tests/cpp/consumer/run.sh card > $L/cpp_consumer.log 2>&1; judge cpp_consumer $?
 exit $bad

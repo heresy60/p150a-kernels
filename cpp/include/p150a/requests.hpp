@@ -155,7 +155,7 @@ namespace p150a {
         TensorInfo g, h;
         Weight b;
         Fidelity fidelity = Fidelity::missing;  // has to be given
-        uint32_t block = 0;                  // rows of tiles that are worked on at once, 0 = automatic. It changes the last digits of dB
+        uint32_t block = 0;                  // rows of tiles that are worked on at once, 0 = automatic. It changes the last digits of dB. At most 4 if B is stored turned
         auto operator<=>(const LoraUpBwdRequest&) const = default;
     };
     // LoKr without the product with w2: kron(w1, I32) @ X for a stack X = [G, Q * 32, S] of slices, S a multiple of 32, w1 fp32 [P, Q] with sides up to 16. flip: w1 is [Q, P] and used transposed.

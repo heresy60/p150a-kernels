@@ -53,6 +53,7 @@ namespace {
     constexpr bool wide = PATTERN == 6 && WAY == 0;                       // 32-bit DST: 4 tiles per half, otherwise 8
     constexpr bool once = PATTERN == 5 && WAY == 1;                       // h needs slots too
     constexpr uint32_t group = wide || once ? 3 : PATTERN == 6 ? 6 : 7, spread = once ? 2 * group : group;  // the other slots hold the broadcast vector
+    static_assert(group <= 7);  // row_group of elementwise.cpp: the host makes the input CBs large enough for a wait of that many tiles
 
     // DST at.. = the next n tiles of the CB. Popped one at a time, so it never wraps at the end of the CB
     ALWI void take(uint32_t cb, uint32_t n, uint32_t at = 0) {

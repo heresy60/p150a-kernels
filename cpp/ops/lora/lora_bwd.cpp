@@ -14,6 +14,8 @@ namespace p150a {
         };
         // u has the sizes and the formats
         Up lay_out(Up u, const Card& card, uint32_t want) {
+            // With B stored as [N, R] the kernel turns the bm tiles of a column of dY in one DST section, and a half of the 32-bit DST holds 4 tiles (lora_bwd_compute.cpp)
+            if (u.nr && want > 4) unsupported("lora_up_bwd: with B stored as [N, R] the block is at most 4, not " + std::to_string(want));
             u.share = ceil_div(u.m, card.rows), u.rows = ceil_div(u.m, u.share), u.pn = ceil_div(u.n, card.columns), u.cols = ceil_div(u.n, u.pn);
             for (u.depth = 2; u.depth; --u.depth) {
                 for (u.bm = want ? want : 4; u.bm; u.bm = want ? 0 : u.bm / 2) {
