@@ -11,7 +11,7 @@ Tenstorrent **p150a**(Blackhole)에서 LoRA와 LoKr 학습을 빠르게 하는 �
 
 호스트 코드와 카드 커널은 C++로 작성했습니다. 모델 코드는 들어 있지 않습니다.
 
-**0.3.2까지의 버전을 쓰고 있다면 업데이트하세요.** LoKr 학습 중에 드물게 카드가 멈출 수 있습니다. [한계](#한계)에 적었습니다.
+**0.3.2까지의 버전을 쓰고 있다면 업데이트하세요.** LoKr 학습 중에 드물게 카드가 멈출 수 있습니다. 커널에 `block=`을 직접 주는 코드라면 0.6.0에서도 업데이트하세요. [한계](#한계)에 적었습니다.
 
 | 문서 | 내용 |
 |---|---|
@@ -141,7 +141,7 @@ tests/run.sh cpu                               # 카드 없이, 1분 안
 tests/run.sh cpp                               # C++ 라이브러리를 Tenstorrent의 시뮬레이터에서. 카드 없이
 tests/run.sh card                              # 카드, 몇 분
 ```
-`tests/run.sh`에는 `kohakutt`가 설치된 파이썬이 필요합니다. `$P150A_PYTHON -m p150a_kernels selftest --mode strict`는 카드에서 행렬곱과 LoRA, LoKr 커널을 빠르게 확인하고, `bench --compare reference,strict --repeats 3`은 같은 작은 크기로 시간을 잽니다. 이 크기에서는 `lora_up_bwd`처럼 기본 연산보다 느린 커널도 있습니다. 실제 층 크기의 시간은 [docs/results.ko.md](docs/results.ko.md)에 있습니다.
+`tests/run.sh`에는 `kohakutt`가 설치된 파이썬이 필요합니다. 시험마다 시간 한도가 있습니다. 시뮬레이터에서는 10분, 카드에서는 1\~5분이라서, 끝나지 않는 호출이 있어도 나머지 시험이 막히지 않습니다. `$P150A_PYTHON -m p150a_kernels selftest --mode strict`는 카드에서 행렬곱과 LoRA, LoKr 커널을 빠르게 확인하고, `bench --compare reference,strict --repeats 3`은 같은 작은 크기로 시간을 잽니다. 이 크기에서는 `lora_up_bwd`처럼 기본 연산보다 느린 커널도 있습니다. 실제 층 크기의 시간은 [docs/results.ko.md](docs/results.ko.md)에 있습니다.
 
 ## 커널
 
@@ -199,6 +199,7 @@ tests/run.sh card                              # 카드, 몇 분
 - **어댑터 배율.** LoRA는 B 자리에 `autograd.lora.scaled(B, alpha / rank)`를 넣으면 됩니다. LoKr은 `forward_lokr`와 `replay_lokr`에 `scale=`로 안에서 곱할 배율을 넘기세요. 그 출력에 이미 배율을 곱하는 코드라면 `1`을 넘기면 됩니다. `layer.scale`이 1이 아닌데 `scale=`이 없으면 `ValueError`가 납니다. 배율이 1이 아니면 층마다 작은 곱셈이 하나씩 늘고, 512x512 LoRA 학습 스텝에서 최대 4%입니다.
 - **정밀도.** 행렬곱, LoRA, LoKr 커널은 기본 연산처럼 `KTT_FIDELITY`와 `kohakutt.numerics`를 따릅니다. 기본은 HiFi2입니다. `fidelity=` 인자를 주면 그 값이 먼저입니다. 역전파는 순전파를 감싼 설정이 아니라 `backward()`를 부른 곳의 설정을 씁니다. C++에서는 호출마다 정밀도를 적습니다. 시험하지 않은 정밀도에서는 `Unsupported`를 내니, 호출한 쪽이 기본 연산으로 돌려야 합니다. 오차와 스텝 시간: [docs/results.ko.md](docs/results.ko.md#정밀도).
 - **고리 방식의 어텐션 역전파.** `attention_backward`는 늘 고리를 씁니다. 고리에는 32토큰씩 맡는 코어가 3개 이상 필요해서, 64토큰 이하는 `Unsupported`로 거절합니다. 그때는 부르는 쪽이 기본 연산을 쓰면 됩니다. `attention_ring.ordinary`는 부르는 곳에서만 돕니다. 이전 버전의 `P150A_ATTENTION=ring` 설정은 이제 아무 일도 하지 않습니다.
+- **block.** 원소별 함수와 `lora_up_bwd`는 `block=`을 받습니다. 코어가 한 번에 다루는 타일 수입니다(`lora_up_bwd`에서는 타일 행 수). 주지 않으면 커널이 고르고, 이 문서의 표는 모두 그렇게 잰 값입니다. 원소별 함수는 어떤 block에서도 비트가 같습니다. `lora_up_bwd`는 block에 따라 dB의 마지막 자릿수가 달라집니다. B가 PyTorch처럼 `[N, R]`로 저장되어 있으면 4까지만 받고, 더 크면 `Unsupported`가 납니다.
 
 | 커널 | 시험한 정밀도 |
 |---|---|
@@ -227,6 +228,7 @@ tests/run.sh card                              # 카드, 몇 분
 - **재지 않은 것.** HiFi4로 끝까지 한 학습(Krea 2 LoKr factor 8과 MOSS-Image LoRA rank 32로 5\~16스텝만 돌렸습니다), 32가 아닌 LoRA rank로 끝까지 한 학습, 120코어에서의 어텐션 고리와 새 rank와 높은 정밀도. LoKr은 w2를 통째로 쓸 때만 쟀습니다.
 - **TT-NN만으로 쓸 때.** 1024x1024 학습의 크기(4160토큰, 폭 16384까지)에서 커널 13개를 41가지로 호출했을 때 Kohaku-TT로 부른 것과 비트까지 같았고, 호출 시간은 비슷하거나 더 짧았습니다. `kohakutt`에 든 TT-NN으로 확인했습니다. 모델 전체 학습은 시험하지 않았습니다. 이 문서의 학습 표는 모두 파이썬과 Kohaku-TT로 잰 값입니다.
 - **그림 품질.** 시드 2개로 비교했고, 학습마다의 편차가 커서 커널에 의한 일관된 차이는 보지 못했습니다.
+- **0.6.0까지의 `block=`.** `gated_add`와 `modulate`에 `block=1`을 주면 한 코어가 한 열에서 5타일 이상을 맡을 때 호출이 끝나지 않고, `lora_up_bwd`에 `[N, R]`로 저장된 B와 4보다 큰 block을 주면 dB가 틀릴 수 있습니다. 버전 0.6.1은 앞의 것을 고쳤고 뒤의 것은 거절합니다. `block=`을 주지 않는 호출은 해당하지 않고, 이 패키지 안에는 주는 곳이 없습니다. 둘 다 시뮬레이터에서 찾았고, 고치기 전의 호출은 카드에서 돌리지 않았습니다.
 - **0.3.2까지의 카드 멈춤.** LoKr 학습 중에 카드가 응답을 멈출 수 있고(`device timeout in fetch queue wait`), 그러면 카드를 리셋해야 합니다. 원인은 Blackhole의 문서화된 하드웨어 버그로 보이지만 증명한 것은 아닙니다. 버전 0.4.0은 그 버그를 피하는 규칙을 지키고, 고친 커널은 1,401,000번 도는 동안 멈추지 않았습니다([자세히](docs/architecture.ko.md#멀티캐스트)). 저장본을 자주 남기세요.
 
 ## 라이선스

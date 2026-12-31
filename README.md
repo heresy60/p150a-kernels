@@ -11,7 +11,7 @@ Kernels that speed up LoRA and LoKr training on the Tenstorrent **p150a** (Black
 
 Host code and device kernels are written in C++. There is no model code in this repository.
 
-**Please update from version 0.3.2 or earlier.** Those versions can, in rare cases, stop the card during LoKr training. See [Limits](#limits).
+**Please update from version 0.3.2 or earlier.** Those versions can, in rare cases, stop the card during LoKr training. If your code passes `block=` to a kernel, update from 0.6.0 as well. See [Limits](#limits).
 
 | Page | Contents |
 |---|---|
@@ -141,7 +141,7 @@ tests/run.sh cpu                               # no card needed, less than a min
 tests/run.sh cpp                               # the C++ library on Tenstorrent's simulator, no card needed
 tests/run.sh card                              # on the card, a few minutes
 ```
-`tests/run.sh` needs the Python with `kohakutt`. `$P150A_PYTHON -m p150a_kernels selftest --mode strict` quickly checks the matrix multiplications and the LoRA and LoKr kernels on the card, and `bench --compare reference,strict --repeats 3` times the same small cases. A kernel can be slower than the stock operations there, as `lora_up_bwd` is. The times at real layer sizes are in [docs/results.md](docs/results.md).
+`tests/run.sh` needs the Python with `kohakutt`. Every test has a time limit, 10 minutes on the simulator and 1 to 5 minutes on the card, so a call that does not end cannot hold up the rest. `$P150A_PYTHON -m p150a_kernels selftest --mode strict` quickly checks the matrix multiplications and the LoRA and LoKr kernels on the card, and `bench --compare reference,strict --repeats 3` times the same small cases. A kernel can be slower than the stock operations there, as `lora_up_bwd` is. The times at real layer sizes are in [docs/results.md](docs/results.md).
 
 ## Kernels
 
@@ -199,6 +199,7 @@ Where the last digits differ, the error against an fp64 reference is the same as
 - **Adapter scale.** For LoRA pass `autograd.lora.scaled(B, alpha / rank)` as B. For LoKr pass `scale=` to `forward_lokr` and `replay_lokr`: the factor to apply inside, or `1` if your code already multiplies their output. If `layer.scale` is not 1 and `scale=` is missing, they raise `ValueError`. A scale other than 1 costs one small product per layer and pass, up to 4% of a 512x512 LoRA step.
 - **Fidelity.** The matrix, LoRA and LoKr kernels follow `KTT_FIDELITY` and `kohakutt.numerics`, as the stock operations do. The default is HiFi2. A `fidelity=` argument takes precedence. A backward uses the setting at the place where `backward()` is called, not the one around the forward. In C++ every call names its fidelity. In a fidelity that the tests do not cover, the kernels raise `Unsupported`, and the caller should run the stock operation. Errors and step times: [docs/results.md](docs/results.md#fidelity).
 - **Attention backward on rings.** `attention_backward` always uses the rings. With 64 tokens or fewer it raises `Unsupported`, because a ring has at least 3 cores with 32 tokens each, and the caller should run the stock operations. `attention_ring.ordinary` only runs where you call it. The setting `P150A_ATTENTION=ring` of earlier versions has no effect any more.
+- **Block.** The element-wise functions and `lora_up_bwd` take `block=`, the number of tiles a core works on at once (rows of tiles in `lora_up_bwd`). Without it the kernel chooses, and that is what all tables here were measured with. In the element-wise functions every block returns the same bits. In `lora_up_bwd` the block changes the last digits of dB. There it can be at most 4 when B is stored as `[N, R]`, as PyTorch stores it, and a larger one raises `Unsupported`.
 
 | Kernels | Tested fidelities |
 |---|---|
@@ -227,6 +228,7 @@ Where the last digits differ, the error against an fp64 reference is the same as
 - **Not measured.** Training to the end in HiFi4 (we ran 5 to 16 steps, with Krea 2 LoKr factor 8 and MOSS-Image LoRA rank 32), training to the end with a LoRA rank other than 32, and the attention rings, the new ranks and the higher fidelities on 120 cores. LoKr was only measured with a full w2.
 - **With TT-NN alone.** At the sizes of 1024x1024 training (4160 tokens, widths up to 16384), 41 calls of all 13 kernels gave the same bits as through Kohaku-TT, in about the same time per call or less. This was with the TT-NN that comes with `kohakutt`. The training of a whole model is not tested. All training tables here were measured from Python with Kohaku-TT.
 - **Image quality.** We compared images from trainings with two seeds. Trainings differ a lot from one another, and we saw no consistent difference caused by the kernels.
+- **`block=` up to version 0.6.0.** `gated_add` and `modulate` with `block=1` do not end once a core has 5 or more tiles of a column, and `lora_up_bwd` with B stored as `[N, R]` and a block above 4 can return a wrong dB. Version 0.6.1 fixes the first and refuses the second. Calls without `block=` are not affected, and nothing in this package passes one. We found both on the simulator and did not run the broken calls on the card.
 - **Card stops up to version 0.3.2.** The card can stop responding during LoKr training (`device timeout in fetch queue wait`) and then needs a reset. The likely cause is a documented hardware bug of Blackhole, but this is not proven. Version 0.4.0 follows the rules that avoid it, and the fixed kernel ran 1,401,000 calls without a stop ([details](docs/architecture.md#multicasts)). Save checkpoints regularly.
 
 ## License
